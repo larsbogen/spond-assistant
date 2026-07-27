@@ -1,0 +1,19 @@
+# Copy to ~/.config/spond-assistant/family.yaml and replace placeholders.
+# Aliases such as "child-a" and "team-a" are local labels. API calls always use IDs.
+groups:
+  team-a:
+    id: "SPOND_GROUP_ID"
+    label: "Team A"
+
+people:
+  child-a:
+    member_id: "SPOND_MEMBER_ID"
+    group_ids:
+      - "SPOND_GROUP_ID"
+
+# A message needs both a stable recipient member ID and its group context.
+# Keep aliases non-sensitive if they may appear in shell history or tool calls.
+recipients:
+  coach-a:
+    member_id: "SPOND_RECIPIENT_MEMBER_ID"
+    group_id: "SPOND_GROUP_ID"

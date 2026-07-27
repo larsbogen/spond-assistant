@@ -1,201 +1,247 @@
-# spond-no-match-mcp
+# spond-assistant
 
-An [MCP](https://modelcontextprotocol.io/) server for managing kids' sports activities on [Spond](https://spond.com/). Built for parents who want to give AI assistants access to upcoming matches, training schedules, and attendance — so you can ask "what's on this week?" or "sign Oliver up for Saturday's match" from any MCP-capable client.
+A maintainable, privacy-conscious personal integration for [Spond](https://spond.com/) with:
 
-## Features
+- a shared async `SpondService` business layer;
+- a Typer CLI (`spond …`);
+- typed MCP tools over stdio and streamable HTTP;
+- read-only operation by default and two-part write protection;
+- stable member/group IDs in a local YAML mapping;
+- bounded caching, rate limiting, retries, and timeouts;
+- structured logs that exclude personal and message data.
 
-- **Six tools** — list groups, upcoming events, event details, attendance status, RSVP, and search
-- **Family member mapping** — configure which kids belong to which groups
-- **Norwegian output** — responses formatted in Norwegian (dates, weekdays, status labels)
-- **TTL caching** — groups cached 1h, events 5min to minimize API calls
-- **Bearer token auth** — optional authentication for protecting sensitive family data
-- **Scale-to-zero ready** — lightweight Python server, works great on Knative
+> [!WARNING]
+> This project uses the unofficial [Olen/Spond](https://github.com/Olen/Spond) client. It is not affiliated with or supported by Spond. API behavior can change without notice.
 
-## Tools
+## Safety model
 
-| Tool                  | Description                                                     |
-| --------------------- | --------------------------------------------------------------- |
-| `list_groups`         | List all Spond groups with member counts                        |
-| `get_upcoming_events` | Get upcoming events, filterable by kid or group                 |
-| `get_event_details`   | Full details for a specific event (location, description, RSVP) |
-| `get_attendance`      | Show which events are missing responses for your kids           |
-| `respond_to_event`    | Accept or decline an event for a family member                  |
-| `search_events`       | Search upcoming events by text in title or description          |
+`SPOND_READ_ONLY` defaults to `true`. A write is made only when **both** conditions hold:
 
-## Quick Start
+1. the process was deliberately started with `SPOND_READ_ONLY=false`; and
+2. that individual call includes `--confirm` (CLI) or `confirm: true` (MCP).
 
-### Prerequisites
+The service layer enforces both checks, so a transport cannot bypass them. Writes are not automatically retried because a timeout can leave their outcome ambiguous. Verify important actions in the official Spond app.
 
-- Python 3.11+
-- A [Spond](https://spond.com/) account with active group memberships
+## Install locally with uv
 
-### Run locally
+Requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-
-# Start the server
-SPOND_USERNAME=you@example.com \
-SPOND_PASSWORD=your-password \
-KIDS_CONFIG='[{"name":"Oliver","groups":["Team 2013"]},{"name":"Emma","groups":["Team 2017"]}]' \
-python main.py
+git clone https://github.com/YOUR_GITHUB_USER/spond-assistant.git
+cd spond-assistant
+uv sync --all-extras
+mkdir -p ~/.config/spond-assistant
+cp family.example.yaml ~/.config/spond-assistant/family.yaml
+$EDITOR ~/.config/spond-assistant/family.yaml
 ```
 
-The server starts on port 8080:
-
-- Health check: `http://localhost:8080/health`
-- MCP SSE endpoint: `http://localhost:8080/sse`
-
-### Docker
+Run without activating the virtual environment:
 
 ```bash
-docker build -t spond-mcp .
-docker run -p 8080:8080 \
-  -e SPOND_USERNAME=you@example.com \
-  -e SPOND_PASSWORD=your-password \
-  -e 'KIDS_CONFIG=[{"name":"Oliver","groups":["Team 2013"]}]' \
-  spond-mcp
+SPOND_USERNAME='you@example.com' SPOND_PASSWORD='…' uv run spond groups
+uv run spond --help
+uv run spond mcp stdio
 ```
 
-### Environment Variables
+`uv.lock` is committed. Use `uv sync --frozen --all-extras` in automation.
 
-| Variable         | Required | Default                 | Description                                       |
-| ---------------- | -------- | ----------------------- | ------------------------------------------------- |
-| `SPOND_USERNAME` | Yes      |                         | Spond account email                               |
-| `SPOND_PASSWORD` | Yes      |                         | Spond account password                            |
-| `KIDS_CONFIG`    | No       | `[]`                    | JSON array mapping kid names to Spond group names |
-| `MCP_AUTH_TOKEN` | No       |                         | Bearer token for authentication (see below)       |
-| `PORT`           | No       | `8080`                  | Server port                                       |
-| `BASE_URL`       | No       | `http://localhost:8080` | Public URL for SSE endpoint construction          |
+## Family mapping: stable IDs, not display-name matching
 
-### `KIDS_CONFIG` Format
-
-Maps your children's first names to their Spond group names. Group matching is fuzzy — partial matches work (e.g. `"Team 2013"` matches `"Fjordvik Team 2013"`).
-
-```json
-[
-  {"name": "Oliver", "groups": ["Team 2013", "School 2014"]},
-  {"name": "Emma", "groups": ["Team 2017"]}
-]
-```
-
-Without `KIDS_CONFIG`, the server still works but can't filter by kid or show per-kid attendance.
-
-## Authentication
-
-This server handles sensitive family data and supports optional bearer token authentication. When `MCP_AUTH_TOKEN` is set, all requests (except `/health`) must include an `Authorization: Bearer <token>` header.
-
-- `/health` is always exempt (required for Knative/K8s health probes)
-- When `MCP_AUTH_TOKEN` is empty or unset, auth is disabled (backward compatible)
-- Uses constant-time comparison (`hmac.compare_digest`) to prevent timing attacks
-
-```bash
-# Run with auth enabled
-MCP_AUTH_TOKEN=my-secret-token \
-SPOND_USERNAME=you@example.com \
-SPOND_PASSWORD=your-password \
-python main.py
-
-# Test with auth
-curl -H "Authorization: Bearer my-secret-token" http://localhost:8080/sse
-```
-
-For Kubernetes deployments, store the token as a Secret and reference it in your service manifest:
+The default config is `~/.config/spond-assistant/family.yaml`; override it with `SPOND_CONFIG`. Start with [`family.example.yaml`](family.example.yaml):
 
 ```yaml
-env:
-- name: MCP_AUTH_TOKEN
-  valueFrom:
-    secretKeyRef:
-      name: mcp-auth-token
-      key: token
+groups:
+  team-a:
+    id: "SPOND_GROUP_ID"
+    label: "Team A"
+people:
+  child-a:
+    member_id: "SPOND_MEMBER_ID"
+    group_ids: ["SPOND_GROUP_ID"]
+recipients:
+  coach-a:
+    member_id: "SPOND_RECIPIENT_MEMBER_ID"
+    group_id: "SPOND_GROUP_ID"
 ```
 
-## Usage with mcporter
+Aliases are case-insensitive local labels. Use non-sensitive aliases where shell history or MCP transcripts are a concern. Group/member IDs can initially be obtained from the output of `spond groups` and Spond API inspection. The unofficial API does not expose a supported ID-discovery contract, so verify mappings carefully in the official app before enabling writes.
 
-[mcporter](https://github.com/steipete/mcporter) can connect to this server as a remote MCP tool:
+Real family YAML files are ignored by Git. Never commit them: stable IDs are personal data.
+
+## Credentials without plaintext files
+
+The application reads only `SPOND_USERNAME` and `SPOND_PASSWORD`; it never reads credentials from family YAML and never logs them. `.env.example` documents settings, but production credentials should be injected into the process.
+
+### macOS Keychain
+
+Create generic-password items once (the commands prompt rather than embedding secrets in source):
 
 ```bash
-# List all groups
-mcporter call spond.list_groups
-
-# Get this week's events for a specific kid
-mcporter call spond.get_upcoming_events kid_name=Oliver days=7
-
-# Check what needs a response
-mcporter call spond.get_attendance kid_name=Oliver
-
-# Accept a match
-mcporter call spond.respond_to_event event_id=ABC123 kid_name=Oliver accept=true
-
-# Search for upcoming matches
-mcporter call spond.search_events query=kamp days=30
+security add-generic-password -a "$USER" -s spond-assistant-username -w 'you@example.com' -U
+security add-generic-password -a "$USER" -s spond-assistant-password -w -U
 ```
 
-For authenticated servers, configure mcporter with the Authorization header in `~/.mcporter/mcporter.json`:
+Inject for a single command:
 
-```json
-{
-  "mcpServers": {
-    "spond": {
-      "url": "https://your-spond-mcp.example.com/sse",
-      "transport": "sse",
-      "headers": {
-        "Authorization": "Bearer your-token-here"
-      }
-    }
-  }
-}
+```bash
+SPOND_USERNAME="$(security find-generic-password -a "$USER" -s spond-assistant-username -w)" \
+SPOND_PASSWORD="$(security find-generic-password -a "$USER" -s spond-assistant-password -w)" \
+uv run spond groups
 ```
 
-## Architecture
+Keychain may request access. Do not use `set -x`, which would echo expanded secrets.
+
+### 1Password CLI
+
+Put credentials in a 1Password item, then use secret references in a local ignored file such as `.env.1password`:
+
+```dotenv
+SPOND_USERNAME=op://Private/Spond/username
+SPOND_PASSWORD=op://Private/Spond/password
+SPOND_CONFIG=/Users/you/.config/spond-assistant/family.yaml
+SPOND_READ_ONLY=true
+```
+
+Run with ephemeral environment injection:
+
+```bash
+op run --env-file=.env.1password -- uv run spond groups
+op run --env-file=.env.1password -- uv run spond mcp stdio
+```
+
+## CLI
 
 ```text
-MCP Client (mcporter, Claude, etc.)
-    │ HTTP/SSE (JSON-RPC)
-    ▼
-spond-mcp (:8080)
-    │
-    └── api.spond.com (Spond API)
+spond groups
+spond events --person NAME --days NUMBER
+spond unanswered --person NAME --days NUMBER
+spond event EVENT_ID
+spond search QUERY --days NUMBER
+spond posts --group GROUP --since DURATION
+spond respond EVENT_ID --person NAME --accept|--decline --confirm
+spond message --recipient RECIPIENT --text TEXT --confirm
 ```
 
-- Implements the [Model Context Protocol](https://modelcontextprotocol.io/) over HTTP+SSE
-- Uses [mcp](https://pypi.org/project/mcp/) SDK with Starlette SSE transport
-- Uses [spond](https://github.com/Olen/Spond) library for API access
-- Stateless — all caching is in-memory with configurable TTLs
+`DURATION` accepts forms such as `30m`, `2h`, `7d`, `2w`, and `P7D`. Outputs are concise JSON with stable IDs, making them scriptable and equivalent to MCP structured output.
+
+Example write (still blocked unless both safeguards are present):
+
+```bash
+SPOND_READ_ONLY=false uv run spond respond EVENT_ID \
+  --person child-a --accept --confirm
+```
+
+## MCP
+
+### Tools
+
+| MCP tool | Purpose |
+|---|---|
+| `groups` | Groups with stable IDs |
+| `events` | Events for a configured person |
+| `unanswered` | Unanswered events for a person |
+| `event` | Event detail by stable ID |
+| `search` | Search event title/description |
+| `posts` | Recent group-wall posts |
+| `respond` | Confirmed RSVP write |
+| `message` | Confirmed direct-message write |
+
+To preserve existing integrations, aliases `list_groups`, `get_upcoming_events`, `get_event_details`, `get_attendance`, `respond_to_event`, `search_events`, and `get_posts` remain available. The legacy RSVP alias now also requires `confirm: true`.
+
+### Codex (stdio)
+
+In `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.spond]
+command = "uv"
+args = ["--directory", "/absolute/path/to/spond-assistant", "run", "spond-assistant", "mcp", "stdio"]
+env = { SPOND_CONFIG = "/Users/you/.config/spond-assistant/family.yaml", SPOND_READ_ONLY = "true" }
+```
+
+Codex must also receive `SPOND_USERNAME` and `SPOND_PASSWORD` from its launch environment. Do not put literal credentials in this file. To inject all values with 1Password, use `command = "op"` and:
+
+```toml
+args = ["run", "--env-file=/absolute/path/to/.env.1password", "--", "uv", "--directory", "/absolute/path/to/spond-assistant", "run", "spond-assistant", "mcp", "stdio"]
+```
+
+### Claude Code (stdio)
+
+```bash
+claude mcp add --transport stdio --scope user spond -- \
+  uv --directory /absolute/path/to/spond-assistant run spond-assistant mcp stdio
+```
+
+Launch Claude Code from an environment where credentials are injected, or wrap the command with `op run` as above. Exact config/CLI syntax can vary by Claude Code release; `claude mcp --help` is authoritative.
+
+### Streamable HTTP
+
+```bash
+# Local loopback (default)
+uv run spond-assistant mcp http
+# MCP endpoint: http://127.0.0.1:8080/mcp
+# Health endpoint: http://127.0.0.1:8080/health
+```
+
+A non-loopback bind is rejected unless `MCP_AUTH_TOKEN` is set:
+
+```bash
+SPOND_HTTP_HOST=0.0.0.0 MCP_AUTH_TOKEN='inject-securely' \
+  uv run spond-assistant mcp http
+```
+
+Use TLS at a trusted reverse proxy and send `Authorization: Bearer …`. Do not expose an unencrypted personal-data endpoint. Codex/Claude Code remote HTTP formats evolve; point their streamable-HTTP MCP entry at `https://host.example/mcp` and inject the bearer header using that client's secret mechanism rather than committing it.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---:|---|
+| `SPOND_USERNAME` | required | Spond login identifier |
+| `SPOND_PASSWORD` | required | Spond password |
+| `SPOND_CONFIG` | `~/.config/spond-assistant/family.yaml` | Stable-ID YAML path |
+| `SPOND_READ_ONLY` | `true` | Blocks all writes |
+| `SPOND_TIMEOUT_SECONDS` | `20` | Per-attempt timeout, max 120 |
+| `SPOND_MAX_RETRIES` | `2` | Extra attempts for safe reads, max 5 |
+| `SPOND_RATE_LIMIT_PER_SECOND` | `2` | Process-local outbound limit |
+| `SPOND_LOG_LEVEL` | `INFO` | Structured log level |
+| `SPOND_HTTP_HOST` | `127.0.0.1` | HTTP bind host |
+| `SPOND_HTTP_PORT` / `PORT` | `8080` | HTTP bind port |
+| `MCP_AUTH_TOKEN` | empty | HTTP bearer token |
+
+## Caching and failure behavior
+
+- groups: **60 minutes**;
+- events, event details, and posts: **5 minutes**;
+- attendance/unanswered status: **2 minutes**.
+
+RSVP writes invalidate event and attendance caches. The cache is process-local and intentionally non-persistent. Reads use bounded exponential backoff with jitter for transient network/server failures. HTTP 401 and 403 fail immediately with safe messages. HTTP 429 honors a bounded `Retry-After` and then fails safely. Raw API responses and exception bodies are not returned.
+
+Structured logs contain only an event name, operation category, status, attempt, duration, and aggregate count. They never intentionally contain credentials, headers, URLs with parameters, query/message/post contents, children or member names, group names, stable member/event IDs, raw API data, or client IP addresses.
 
 ## Development
 
 ```bash
-# Install dev dependencies
-pip install -r requirements.txt -r requirements-dev.txt
-
-# Run tests (87 tests, including auth middleware tests)
-pytest -v
-
-# Lint
-ruff check .
+uv sync --all-extras
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright --pythonpath .venv/bin/python src
+uv run spond --help
+uv build
 ```
 
-## Homelab Deployment
+Tests use `AsyncMock` fixtures and globally block DNS/socket connections. They must never contact Spond.
 
-This server is designed to run on Knative with scale-to-zero. See [knative-service.yaml](config/knative-service.yaml) and [.mise.toml](.mise.toml) for deployment tasks.
+## Assumptions and remaining risk
 
-Authentication is enabled via `MCP_AUTH_TOKEN` from a K8s Secret (`mcp-auth-token` in `mcp` namespace).
-
-```bash
-# Build and deploy (requires mise + Docker + kubectl)
-mise run full-deploy
-
-# Integration test against deployed service (auto-fetches auth token from K8s)
-mise run test:mcp
-```
-
-## Data Source
-
-- **Spond API** via [Olen/Spond](https://github.com/Olen/Spond) — unofficial Python wrapper for the Spond mobile app API
+- Spond's API and chat protocol are unofficial and may change response shapes, authentication behavior, or endpoint semantics without versioning.
+- `change_response` currently expects string booleans and confirmation lists (`acceptedIds`/`declinedIds`); an API change can make write outcomes ambiguous.
+- New chat creation currently needs a recipient member ID plus group context. Permissions can differ across groups.
+- A 401 may mean incorrect credentials, changed login behavior, 2FA requirements, or account restrictions; a 403 may reflect role/group policy.
+- Local rate limiting is per process, not coordinated across replicas. Server-side limits are unknown.
+- User-facing command/tool results necessarily include requested event/post/message-related personal content. Privacy-safe logging does not make MCP client transcripts or terminal history private.
+- Stable IDs prevent ambiguous writes but remain sensitive personal identifiers; protect family YAML and backups.
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

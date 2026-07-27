@@ -41,8 +41,16 @@ spec:
             secretKeyRef:
               name: mcp-auth-token
               key: token
-        - name: KIDS_CONFIG
-          value: '<!-- FAMILY:KIDS_SPOND -->'
+        - name: SPOND_HTTP_HOST
+          value: "0.0.0.0"
+        - name: SPOND_CONFIG
+          value: "/config/family.yaml"
+        - name: SPOND_READ_ONLY
+          value: "true"
+        volumeMounts:
+        - name: family-config
+          mountPath: /config
+          readOnly: true
         resources:
           requests:
             memory: "32Mi"
@@ -75,4 +83,8 @@ spec:
           capabilities:
             drop:
             - ALL
+      volumes:
+      - name: family-config
+        secret:
+          secretName: spond-family-config
       serviceAccountName: default

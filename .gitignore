@@ -3,7 +3,25 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
 .build-tag
 *.egg-info/
+
+# Credentials and environment overrides
 .env
+.env.*
+!.env.example
+
+# Local family mappings contain stable personal IDs
+family.yaml
+family.local.yaml
+family.*.yaml
+!family.example.yaml
+config/family.yaml
+config/family.*.yaml
+
 binaries/

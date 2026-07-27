@@ -1,0 +1,167 @@
+"""Environment and local YAML configuration."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import TypeVar, cast
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from .errors import ConfigurationError
+
+DEFAULT_CONFIG_PATH = Path("~/.config/spond-assistant/family.yaml").expanduser()
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class GroupMapping(StrictModel):
+    id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
+class PersonMapping(StrictModel):
+    member_id: str = Field(min_length=1)
+    group_ids: list[str] = Field(min_length=1)
+
+
+class RecipientMapping(StrictModel):
+    member_id: str = Field(min_length=1)
+    group_id: str = Field(min_length=1)
+
+
+class FamilyConfig(StrictModel):
+    groups: dict[str, GroupMapping] = Field(default_factory=dict)
+    people: dict[str, PersonMapping] = Field(default_factory=dict)
+    recipients: dict[str, RecipientMapping] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_stable_mappings(self) -> FamilyConfig:
+        group_ids = [group.id for group in self.groups.values()]
+        if len(group_ids) != len(set(group_ids)):
+            raise ValueError("group IDs must be unique")
+        member_ids = [person.member_id for person in self.people.values()]
+        if len(member_ids) != len(set(member_ids)):
+            raise ValueError("person member IDs must be unique")
+        known = set(group_ids)
+        referenced = {
+            group_id for person in self.people.values() for group_id in person.group_ids
+        } | {recipient.group_id for recipient in self.recipients.values()}
+        missing = referenced - known
+        if missing:
+            raise ValueError("all referenced group IDs must exist in groups")
+        return self
+
+    def person(self, alias: str) -> PersonMapping:
+        return _lookup_alias(self.people, alias, "person")
+
+    def group(self, alias_or_id: str) -> GroupMapping:
+        by_alias = _lookup_alias_optional(self.groups, alias_or_id)
+        if by_alias is not None:
+            return by_alias
+        key = alias_or_id.casefold()
+        matches = [
+            group
+            for group in self.groups.values()
+            if group.id == alias_or_id or group.label.casefold() == key
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        raise ConfigurationError(
+            "Unknown or ambiguous group; use an alias or stable ID from family YAML."
+        )
+
+    def recipient(self, alias: str) -> RecipientMapping:
+        direct = _lookup_alias_optional(self.recipients, alias)
+        if direct is not None:
+            return direct
+        person = _lookup_alias_optional(self.people, alias)
+        if person is not None and len(person.group_ids) == 1:
+            return RecipientMapping(member_id=person.member_id, group_id=person.group_ids[0])
+        raise ConfigurationError(
+            "Unknown or ambiguous recipient; configure recipients.<alias> in family YAML."
+        )
+
+
+class Settings(StrictModel):
+    username: str
+    password: str
+    family: FamilyConfig
+    read_only: bool = True
+    request_timeout: float = Field(default=20.0, gt=0, le=120)
+    max_retries: int = Field(default=2, ge=0, le=5)
+    rate_limit_per_second: float = Field(default=2.0, gt=0, le=20)
+    log_level: str = "INFO"
+    mcp_auth_token: str = ""
+    host: str = "127.0.0.1"
+    port: int = Field(default=8080, ge=1, le=65535)
+
+
+M = TypeVar("M")
+
+
+def _lookup_alias_optional(mapping: dict[str, M], alias: str) -> M | None:
+    key = alias.casefold()
+    matches = [value for name, value in mapping.items() if name.casefold() == key]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _lookup_alias(mapping: dict[str, M], alias: str, kind: str) -> M:
+    result = _lookup_alias_optional(mapping, alias)
+    if result is None:
+        raise ConfigurationError(f"Unknown {kind} alias in family YAML.")
+    return result
+
+
+def parse_bool(value: str, *, name: str) -> bool:
+    normalized = value.strip().casefold()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigurationError(f"{name} must be true or false.")
+
+
+def load_family_config(path: Path) -> FamilyConfig:
+    if not path.exists():
+        raise ConfigurationError(
+            f"Family configuration not found at {path}. Copy family.example.yaml first."
+        )
+    try:
+        loaded: object = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(loaded, dict):
+            raise ConfigurationError("Family configuration root must be a YAML mapping.")
+        raw = cast(dict[str, object], loaded)
+        return FamilyConfig.model_validate(raw)
+    except OSError as exc:
+        raise ConfigurationError("Could not read family configuration.") from exc
+    except (yaml.YAMLError, ValidationError) as exc:
+        raise ConfigurationError("Family configuration is invalid.") from exc
+
+
+def load_settings(*, require_credentials: bool = True) -> Settings:
+    username = os.getenv("SPOND_USERNAME", "")
+    password = os.getenv("SPOND_PASSWORD", "")
+    if require_credentials and (not username or not password):
+        raise ConfigurationError("SPOND_USERNAME and SPOND_PASSWORD must be set.")
+    config_path = Path(os.getenv("SPOND_CONFIG", str(DEFAULT_CONFIG_PATH))).expanduser()
+    family = load_family_config(config_path)
+    try:
+        return Settings(
+            username=username,
+            password=password,
+            family=family,
+            read_only=parse_bool(os.getenv("SPOND_READ_ONLY", "true"), name="SPOND_READ_ONLY"),
+            request_timeout=float(os.getenv("SPOND_TIMEOUT_SECONDS", "20")),
+            max_retries=int(os.getenv("SPOND_MAX_RETRIES", "2")),
+            rate_limit_per_second=float(os.getenv("SPOND_RATE_LIMIT_PER_SECOND", "2")),
+            log_level=os.getenv("SPOND_LOG_LEVEL", "INFO"),
+            mcp_auth_token=os.getenv("MCP_AUTH_TOKEN", ""),
+            host=os.getenv("SPOND_HTTP_HOST", "127.0.0.1"),
+            port=int(os.getenv("SPOND_HTTP_PORT", os.getenv("PORT", "8080"))),
+        )
+    except (ValueError, ValidationError) as exc:
+        raise ConfigurationError("Environment configuration is invalid.") from exc

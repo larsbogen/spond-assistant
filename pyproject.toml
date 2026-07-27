@@ -1,15 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
 [project]
-name = "spond-mcp"
-version = "1.0.0"
+name = "spond-assistant"
+version = "2.0.0"
+description = "Privacy-conscious CLI and MCP assistant for personal Spond use"
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
+dependencies = [
+  "mcp>=1.12,<2",
+  "pydantic>=2.10,<3",
+  "pyyaml>=6.0,<7",
+  "spond>=1.2.1,<2",
+  "starlette>=0.41,<1",
+  "typer>=0.15,<1",
+  "uvicorn[standard]>=0.30,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "mypy>=1.14,<2",
+  "pyright>=1.1.400,<2",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<2",
+  "ruff>=0.9,<1",
+]
+
+[project.scripts]
+spond = "spond_assistant.cli:app"
+spond-assistant = "spond_assistant.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spond_assistant"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["."]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
 
 [tool.ruff]
 target-version = "py311"
-line-length = 120
+line-length = 100
+src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["spond_assistant"]
+mypy_path = "src"
+warn_unreachable = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["spond.*", "yaml"]
+ignore_missing_imports = true
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+reportMissingTypeStubs = "none"

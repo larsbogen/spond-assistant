@@ -1,17 +1,19 @@
-FROM python:3.12-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
-WORKDIR /build
-COPY requirements.txt .
-RUN uv pip install --system --no-cache --prefix=/install -r requirements.txt
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS builder
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY src ./src
+RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim
-COPY --from=builder /install /usr/local
-RUN python -m compileall -q /usr/local/lib/python3.12
 WORKDIR /app
-COPY main.py server.py ./
-RUN python -m compileall -q /app
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONDONTWRITEBYTECODE=1
-USER 1001
+COPY --from=builder /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    SPOND_HTTP_HOST=0.0.0.0 \
+    SPOND_HTTP_PORT=8080 \
+    SPOND_READ_ONLY=true
+RUN mkdir -p /config && chown -R 10001:10001 /app /config
+USER 10001
 EXPOSE 8080
-CMD ["python", "main.py"]
+CMD ["spond-assistant", "mcp", "http"]
