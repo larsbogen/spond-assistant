@@ -7,7 +7,8 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, Protocol, TypeVar
+from datetime import datetime
+from typing import Any, Protocol, TypeVar, cast
 
 from .errors import (
     AuthenticationError,
@@ -17,25 +18,56 @@ from .errors import (
     UpstreamTimeoutError,
 )
 
-try:
-    from spond import AuthenticationError as SpondAuthenticationError
-except ImportError:  # pragma: no cover - dependency is installed in production
-    SpondAuthenticationError = ()  # type: ignore[misc,assignment]
+
+def _resolve_auth_errors() -> tuple[type[BaseException], ...]:
+    """Treat the SDK's own auth failure as authentication, when it is importable."""
+    try:
+        from spond import AuthenticationError
+    except ImportError:  # pragma: no cover - dependency is installed in production
+        return ()
+    return (AuthenticationError,)
+
+
+_AUTH_ERRORS: tuple[type[BaseException], ...] = _resolve_auth_errors()
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
 class SpondClient(Protocol):
-    """Minimal structural surface; SDK methods are intentionally dynamic."""
+    """Minimal structural surface covering only the SDK calls this package makes."""
 
     clientsession: Any
-    get_groups: Callable[..., Awaitable[Any]]
-    get_events: Callable[..., Awaitable[Any]]
-    get_event: Callable[..., Awaitable[Any]]
-    get_posts: Callable[..., Awaitable[Any]]
-    change_response: Callable[..., Awaitable[Any]]
-    send_message: Callable[..., Awaitable[Any]]
+
+    def get_groups(self) -> Awaitable[Any]: ...
+
+    def get_events(
+        self,
+        *,
+        group_id: str | None = ...,
+        max_end: datetime | None = ...,
+        min_start: datetime | None = ...,
+    ) -> Awaitable[Any]: ...
+
+    def get_event(self, uid: str) -> Awaitable[Any]: ...
+
+    def get_posts(
+        self,
+        *,
+        group_id: str | None = ...,
+        max_posts: int = ...,
+        include_comments: bool = ...,
+    ) -> Awaitable[Any]: ...
+
+    def change_response(self, uid: str, user: str, payload: dict[str, Any]) -> Awaitable[Any]: ...
+
+    def send_message(
+        self,
+        *,
+        text: str,
+        user: str | None = ...,
+        group_uid: str | None = ...,
+    ) -> Awaitable[Any]: ...
 
 
 class AsyncRateLimiter:
@@ -102,7 +134,7 @@ class SafeSpondAPI:
                 await self._backoff(attempt)
             except Exception as exc:
                 status = _status_code(exc)
-                if isinstance(exc, SpondAuthenticationError) or status == 401:
+                if isinstance(exc, _AUTH_ERRORS) or status == 401:
                     self._log_failure(operation, "unauthorized", attempt, started)
                     raise AuthenticationError("Spond authentication failed.") from exc
                 if status == 403:
@@ -133,7 +165,7 @@ class SafeSpondAPI:
 
     @staticmethod
     async def _backoff(attempt: int) -> None:
-        await asyncio.sleep(min(2.0, 0.2 * (2 ** (attempt - 1))) + random.uniform(0, 0.1))
+        await asyncio.sleep(_capped_backoff(0.2, attempt) + random.uniform(0, 0.1))
 
 
 async def close_client(client: SpondClient) -> None:
@@ -152,10 +184,11 @@ def _raise_for_error_result(result: object) -> None:
     """Normalize SDK error dictionaries without surfacing response content."""
     if not isinstance(result, dict):
         return
-    status = result.get("status") or result.get("statusCode")
+    data = cast(dict[str, Any], result)
+    status = data.get("status") or data.get("statusCode")
     if not isinstance(status, int) or status not in {401, 403, 429}:
         return
-    retry_after = result.get("retryAfter")
+    retry_after = data.get("retryAfter")
     raise _APIStatusError(
         status,
         str(retry_after) if isinstance(retry_after, (str, int, float)) else None,
@@ -167,15 +200,19 @@ def _status_code(exc: Exception) -> int | None:
     return status if isinstance(status, int) else None
 
 
+def _capped_backoff(base: float, attempt: int, *, cap: float = 2.0) -> float:
+    return min(cap, base * float(2 ** (attempt - 1)))
+
+
 def _retry_after(exc: Exception, attempt: int) -> float:
     headers = getattr(exc, "headers", None)
     value = headers.get("Retry-After") if headers and hasattr(headers, "get") else None
     if not isinstance(value, (str, int, float)):
-        return min(2.0, 0.5 * (2 ** (attempt - 1)))
+        return _capped_backoff(0.5, attempt)
     try:
         return min(5.0, max(0.0, float(value)))
     except (TypeError, ValueError):
-        return min(2.0, 0.5 * (2 ** (attempt - 1)))
+        return _capped_backoff(0.5, attempt)
 
 
 def _is_transient(exc: Exception) -> bool:

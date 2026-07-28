@@ -70,9 +70,10 @@ class SpondService:
         if person and group:
             raise NotFoundError("Choose either a person or group filter, not both.")
         member_id: str | None = None
+        group_ids: list[str | None]
         if person:
             person_mapping = self.family.person(person)
-            group_ids = person_mapping.group_ids
+            group_ids = list(person_mapping.group_ids)
             member_id = person_mapping.member_id
         elif group:
             group_ids = [self.family.group(group).id]
@@ -339,7 +340,10 @@ def _attendance_status(
 def _dict_list(value: object) -> list[dict[str, Any]]:
     if value is None:
         return []
-    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+    if not isinstance(value, list):
+        raise UpstreamError("Spond returned an unexpected list response.")
+    items = cast(list[object], value)
+    if not all(isinstance(item, dict) for item in items):
         raise UpstreamError("Spond returned an unexpected list response.")
     return cast(list[dict[str, Any]], value)
 

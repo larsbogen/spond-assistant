@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .errors import ConfigurationError
 
 DEFAULT_CONFIG_PATH = Path("~/.config/spond-assistant/family.yaml").expanduser()
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
 class StrictModel(BaseModel):
@@ -116,6 +117,13 @@ def _lookup_alias(mapping: dict[str, M], alias: str, kind: str) -> M:
     return result
 
 
+def parse_log_level(value: str, *, name: str) -> str:
+    normalized = value.strip().upper()
+    if normalized not in LOG_LEVELS:
+        raise ConfigurationError(f"{name} must be one of {', '.join(LOG_LEVELS)}.")
+    return normalized
+
+
 def parse_bool(value: str, *, name: str) -> bool:
     normalized = value.strip().casefold()
     if normalized in {"1", "true", "yes", "on"}:
@@ -158,7 +166,7 @@ def load_settings(*, require_credentials: bool = True) -> Settings:
             request_timeout=float(os.getenv("SPOND_TIMEOUT_SECONDS", "20")),
             max_retries=int(os.getenv("SPOND_MAX_RETRIES", "2")),
             rate_limit_per_second=float(os.getenv("SPOND_RATE_LIMIT_PER_SECOND", "2")),
-            log_level=os.getenv("SPOND_LOG_LEVEL", "INFO"),
+            log_level=parse_log_level(os.getenv("SPOND_LOG_LEVEL", "INFO"), name="SPOND_LOG_LEVEL"),
             mcp_auth_token=os.getenv("MCP_AUTH_TOKEN", ""),
             host=os.getenv("SPOND_HTTP_HOST", "127.0.0.1"),
             port=int(os.getenv("SPOND_HTTP_PORT", os.getenv("PORT", "8080"))),

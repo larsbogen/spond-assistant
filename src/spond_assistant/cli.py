@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Annotated, TypeVar
 
@@ -13,7 +13,7 @@ import typer
 from pydantic import BaseModel
 
 from .config import load_settings
-from .errors import ConfigurationError, SpondAssistantError
+from .errors import SpondAssistantError
 from .factory import create_service
 from .logging import configure_logging
 from .service import SpondService
@@ -34,12 +34,12 @@ def _json_default(value: object) -> str:
     return str(value)
 
 
-def _print_result(value: BaseModel | list[BaseModel]) -> None:
+def _print_result(value: BaseModel | Sequence[BaseModel]) -> None:
     payload: dict[str, object] | list[dict[str, object]]
-    if isinstance(value, list):
-        payload = [item.model_dump(mode="json") for item in value]
-    else:
+    if isinstance(value, BaseModel):
         payload = value.model_dump(mode="json")
+    else:
+        payload = [item.model_dump(mode="json") for item in value]
     typer.echo(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default))
 
 
@@ -54,11 +54,11 @@ async def _with_service(action: Callable[[SpondService], Awaitable[T]]) -> T:
 
 
 def _run(
-    action: Callable[[SpondService], Awaitable[BaseModel | list[BaseModel]]],
+    action: Callable[[SpondService], Awaitable[BaseModel | Sequence[BaseModel]]],
 ) -> None:
     try:
         _print_result(asyncio.run(_with_service(action)))
-    except (SpondAssistantError, ConfigurationError) as exc:
+    except SpondAssistantError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import AsyncGenerator, Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -149,24 +149,32 @@ def _get_service() -> SpondService:
 
 
 async def _safe(
-    call: Awaitable[OutputModel | list[OutputModel]],
+    call: Awaitable[OutputModel | Sequence[OutputModel]],
 ) -> dict[str, Any]:
     try:
         result = await call
-        if isinstance(result, list):
-            return {
-                "count": len(result),
-                "items": [item.model_dump(mode="json") for item in result],
-            }
-        return result.model_dump(mode="json")
+        if isinstance(result, OutputModel):
+            return result.model_dump(mode="json")
+        return {
+            "count": len(result),
+            "items": [item.model_dump(mode="json") for item in result],
+        }
     except SpondAssistantError as exc:
         raise ToolError(str(exc)) from None
+
+
+async def _groups_payload() -> dict[str, Any]:
+    return await _safe(_get_service().groups())
+
+
+async def _event_payload(event_id: str) -> dict[str, Any]:
+    return await _safe(_get_service().event(event_id))
 
 
 @mcp.tool(name="groups", structured_output=True)
 async def groups_tool(input: GroupsInput = _EMPTY_GROUPS_INPUT) -> dict[str, Any]:
     """List Spond groups with stable IDs and member counts."""
-    return await _safe(_get_service().groups())
+    return await _groups_payload()
 
 
 @mcp.tool(name="events", structured_output=True)
@@ -184,7 +192,7 @@ async def unanswered_tool(input: UnansweredInput) -> dict[str, Any]:
 @mcp.tool(name="event", structured_output=True)
 async def event_tool(input: EventInput) -> dict[str, Any]:
     """Get concise details for one stable event ID."""
-    return await _safe(_get_service().event(input.event_id))
+    return await _event_payload(input.event_id)
 
 
 @mcp.tool(name="search", structured_output=True)
@@ -230,7 +238,7 @@ async def list_groups_compat(
     input: GroupsInput = _EMPTY_GROUPS_INPUT,
 ) -> dict[str, Any]:
     """Compatibility alias for groups."""
-    return await groups_tool(input)
+    return await _groups_payload()
 
 
 @mcp.tool(name="get_upcoming_events", structured_output=True)
@@ -249,7 +257,7 @@ async def upcoming_compat(input: UpcomingInput) -> dict[str, Any]:
 @mcp.tool(name="get_event_details", structured_output=True)
 async def event_compat(input: EventInput) -> dict[str, Any]:
     """Compatibility alias for event."""
-    return await event_tool(input)
+    return await _event_payload(input.event_id)
 
 
 @mcp.tool(name="get_attendance", structured_output=True)

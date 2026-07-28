@@ -7,7 +7,7 @@ import copy
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TypeVar, cast
+from typing import TypeVar
 
 T = TypeVar("T")
 
@@ -32,7 +32,7 @@ class TTLCache:
         if not isinstance(value, expected):
             self._entries.pop(key, None)
             return None
-        return cast(T, value)
+        return value
 
     def set(self, key: str, value: object, ttl: float) -> None:
         self._entries[key] = _Entry(copy.deepcopy(value), time.monotonic() + ttl)

@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from spond_assistant.config import FamilyConfig, load_family_config, load_settings, parse_bool
+from spond_assistant.config import (
+    FamilyConfig,
+    load_family_config,
+    load_settings,
+    parse_bool,
+    parse_log_level,
+)
 from spond_assistant.errors import ConfigurationError
 
 
@@ -66,6 +72,27 @@ def test_parse_bool_true(value: str) -> None:
 @pytest.mark.parametrize("value", ["false", "0", "NO", "off"])
 def test_parse_bool_false(value: str) -> None:
     assert parse_bool(value, name="TEST") is False
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("debug", "DEBUG"), (" Warning ", "WARNING")])
+def test_parse_log_level_normalizes(raw: str, expected: str) -> None:
+    assert parse_log_level(raw, name="TEST") == expected
+
+
+def test_invalid_log_level_is_safe() -> None:
+    with pytest.raises(ConfigurationError, match="TEST must be one of"):
+        parse_log_level("verbose", name="TEST")
+
+
+def test_invalid_log_level_env_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "family.yaml"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("SPOND_USERNAME", "example.invalid")
+    monkeypatch.setenv("SPOND_PASSWORD", "not-secret")
+    monkeypatch.setenv("SPOND_CONFIG", str(path))
+    monkeypatch.setenv("SPOND_LOG_LEVEL", "verbose")
+    with pytest.raises(ConfigurationError, match="SPOND_LOG_LEVEL must be one of"):
+        load_settings()
 
 
 def test_settings_default_to_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
