@@ -23,7 +23,7 @@ run = "uv run ruff check . && uv run ruff format --check ."
 
 [tasks.types]
 description = "Run strict type checking"
-run = "uv run pyright --pythonpath .venv/bin/python src"
+run = "uv run pyright --pythonpath .venv/bin/python src && uv run mypy"
 
 [tasks.check]
 description = "Run complete local verification"

@@ -226,6 +226,7 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright --pythonpath .venv/bin/python src
+uv run mypy
 uv run spond --help
 uv build
 ```
