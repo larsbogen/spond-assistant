@@ -16,6 +16,11 @@ async def test_mcp_exposes_equivalent_and_compatibility_tools() -> None:
     names = {tool.name for tool in tools}
     assert {
         "groups",
+        "family",
+        "deadlines",
+        "conflicts",
+        "changes",
+        "morning",
         "events",
         "unanswered",
         "event",
@@ -73,3 +78,60 @@ def test_http_non_loopback_requires_auth(monkeypatch: pytest.MonkeyPatch, family
     monkeypatch.setattr(mcp_server, "load_settings", lambda: settings)
     with pytest.raises(SystemExit, match="MCP_AUTH_TOKEN"):
         mcp_server.run_http()
+
+
+@pytest.mark.parametrize("name", ["family", "deadlines", "conflicts", "changes", "morning"])
+async def test_mcp_overview_tools_support_empty_arguments(monkeypatch, service, tmp_path, name):
+    service.history.directory = tmp_path
+    monkeypatch.setattr(mcp_server, "_service", service)
+    _, result = await mcp_server.mcp.call_tool(name, {})
+    if name == "changes":
+        assert result["status"] == "baseline"
+    elif name == "morning":
+        assert result["changes"]["status"] == "baseline"
+    else:
+        assert result["count"] == (0 if name == "conflicts" else 1)
+
+
+async def test_calendar_overlap_over_mcp(monkeypatch, service, raw_event):
+    monkeypatch.setattr(mcp_server, "_service", service)
+    _, result = await mcp_server.mcp.call_tool(
+        "conflicts",
+        {
+            "input": {
+                "busy": [
+                    {
+                        "start": raw_event["startTimestamp"],
+                        "end": raw_event["endTimestamp"],
+                    }
+                ]
+            }
+        },
+    )
+    assert result["count"] == 1 and result["items"][0]["tentative"]
+
+
+@pytest.mark.parametrize("confirm", ["yes", 1, "true"])
+def test_mcp_requires_a_boolean_confirmation(confirm):
+    with pytest.raises(ValidationError):
+        MessageInput(recipient="coach", text="test", confirm=confirm)
+
+
+async def test_family_morning_over_mcp_session(monkeypatch, service, client, tmp_path):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    settings = mcp_server.Settings(username="test", password="test", family=service.family)
+    monkeypatch.setattr(mcp_server, "load_settings", lambda: settings)
+    monkeypatch.setattr(mcp_server, "configure_logging", lambda _: None)
+    monkeypatch.setattr(mcp_server, "create_service", lambda _: service)
+    service.history.directory = tmp_path
+    async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+        for name in ("family", "deadlines", "conflicts", "changes", "morning"):
+            response = await session.call_tool(name, {})
+            assert not response.isError and response.structuredContent is not None
+        assert response.structuredContent["changes"]["status"] == "baseline"
+        later = await session.call_tool("morning", {})
+        assert later.structuredContent["changes"]["status"] == "compared"
+    client.clientsession.close.assert_awaited_once()
+    client.send_message.assert_not_called()
+    client.change_response.assert_not_called()

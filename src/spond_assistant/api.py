@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -45,7 +46,8 @@ class SpondClient(Protocol):
         self,
         *,
         group_id: str | None = ...,
-        max_end: datetime | None = ...,
+        max_start: datetime | None = ...,
+        max_events: int = ...,
         min_start: datetime | None = ...,
     ) -> Awaitable[Any]: ...
 
@@ -186,7 +188,7 @@ def _raise_for_error_result(result: object) -> None:
         return
     data = cast(dict[str, Any], result)
     status = data.get("status") or data.get("statusCode")
-    if not isinstance(status, int) or status not in {401, 403, 429}:
+    if not isinstance(status, int) or not 400 <= status <= 599:
         return
     retry_after = data.get("retryAfter")
     raise _APIStatusError(
@@ -197,7 +199,15 @@ def _raise_for_error_result(result: object) -> None:
 
 def _status_code(exc: Exception) -> int | None:
     status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
-    return status if isinstance(status, int) else None
+    if isinstance(status, int):
+        return status
+    # The pinned SDK discards headers and raises ValueError for event/post lists.
+    # Extract only the status prefix. The rest can contain private response data.
+    if isinstance(exc, ValueError):
+        match = re.match(r"Request failed with status ([45][0-9]{2}):", str(exc))
+        if match:
+            return int(match[1])
+    return None
 
 
 def _capped_backoff(base: float, attempt: int, *, cap: float = 2.0) -> float:

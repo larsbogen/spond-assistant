@@ -93,3 +93,42 @@ async def test_cancelled_waiter_releases_the_lock() -> None:
     release.set()
     assert await holder == ["value"]
     assert cache._guards == {}
+
+
+async def test_invalidation_during_load_does_not_recache_old_status():
+    cache = TTLCache()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def load():
+        started.set()
+        await release.wait()
+        return ["stale"]
+
+    task = asyncio.create_task(cache.get_or_load("events:x", 10, load, list))
+    await started.wait()
+    cache.invalidate("events:")
+    release.set()
+    await task
+    assert cache.get("events:x", list) is None
+
+
+def test_entry_capacity_is_bounded():
+    cache = TTLCache(capacity=2)
+    for key in ("a", "b", "c"):
+        cache.set(key, [], 10)
+    assert set(cache._entries) == {"b", "c"}
+
+
+def test_map_lookup_uses_newest_live_row_without_extending_ttl():
+    cache = TTLCache()
+    cache.set("events:1", {"a": {"id": "old"}}, 60)
+    cache.set("events:2", {"a": {"id": "new"}}, 60)
+    cache.set("events:3", {"a": {"id": "expired"}}, 0)
+    cache.set("other", {"a": {"id": "other"}}, 60)
+    row = cache.find_in_maps("events:", "a")
+    assert row == {"id": "new"}
+    row["id"] = "mutated"
+    assert cache.find_in_maps("events:", "a") == {"id": "new"}
+    cache.invalidate("events:")
+    assert cache.find_in_maps("events:", "a") is None

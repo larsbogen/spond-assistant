@@ -136,7 +136,7 @@ async def test_invalid_inputs_are_bounded(service) -> None:
 
 def test_requested_cache_ttls_are_exact() -> None:
     assert GROUPS_TTL == 3600
-    assert EVENTS_TTL == 300
+    assert EVENTS_TTL == ATTENDANCE_TTL
     assert POSTS_TTL == 300
     assert ATTENDANCE_TTL == 120
 

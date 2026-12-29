@@ -10,10 +10,11 @@ COPY --from=builder /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    SPOND_STATE_DIR=/app/state \
     SPOND_HTTP_HOST=0.0.0.0 \
     SPOND_HTTP_PORT=8080 \
     SPOND_READ_ONLY=true
-RUN mkdir -p /config && chown -R 10001:10001 /app /config
+RUN mkdir -p /config /app/state && chown -R 10001:10001 /app /config
 USER 10001
 EXPOSE 8080
 CMD ["spond-assistant", "mcp", "http"]

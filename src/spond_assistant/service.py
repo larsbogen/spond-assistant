@@ -2,26 +2,47 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
+from . import overview
 from .api import SafeSpondAPI, close_client
 from .cache import TTLCache
 from .config import FamilyConfig
-from .errors import ConfirmationRequiredError, NotFoundError, ReadOnlyError, UpstreamError
+from .errors import (
+    ConfigurationError,
+    ConfirmationRequiredError,
+    IncompleteResultsError,
+    NotFoundError,
+    ReadOnlyError,
+    SpondAssistantError,
+    UnconfirmedWriteError,
+    UpstreamError,
+    UpstreamTimeoutError,
+)
+from .history import History
 from .models import (
     AttendanceSummary,
+    BusyPeriod,
+    ChangeReport,
+    Conflict,
+    Deadline,
     EventDetail,
     EventSummary,
+    FamilyEvent,
     GroupSummary,
+    MorningReport,
     PostSummary,
     WriteResult,
 )
+from .windows import OSLO, PAGE_SIZE, Window, fetch_pages
 
 GROUPS_TTL = 60 * 60.0
-EVENTS_TTL = 5 * 60.0
 POSTS_TTL = 5 * 60.0
 ATTENDANCE_TTL = 2 * 60.0
+EVENTS_TTL = ATTENDANCE_TTL
 
 
 class SpondService:
@@ -34,15 +55,25 @@ class SpondService:
         *,
         read_only: bool = True,
         cache: TTLCache | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        state_dir: Path | None = None,
+        account: str = "",
     ) -> None:
         self.api = api
         self.family = family
         self.read_only = read_only
         self.cache = cache or TTLCache()
+        self.clock = clock
+        self.history = History(state_dir, account, family)
+        self.labels = {g.id: g.label for g in family.groups.values()}
+
+    async def directory(self) -> list[dict[str, Any]]:
+        """Transient data for local setup only. Never expose the roster over MCP."""
+        return _dict_list(await self.api.call("groups", self.api.client.get_groups))
 
     async def groups(self) -> list[GroupSummary]:
         async def load() -> list[GroupSummary]:
-            raw = _dict_list(await self.api.call("groups", self.api.client.get_groups))
+            raw = await self.directory()
             return [
                 GroupSummary(
                     id=_required_id(group, "group"),
@@ -66,59 +97,61 @@ class SpondService:
         from_days: int = 0,
     ) -> list[EventSummary]:
         """List events with stable configured identity filters."""
-        _validate_window(days, from_days)
-        if person and group:
+        window = Window.upcoming(self.clock(), days, from_days)
+        if person is not None and group is not None:
             raise NotFoundError("Choose either a person or group filter, not both.")
-        member_id: str | None = None
+        mapping = self.family.person(person) if person is not None else None
         group_ids: list[str | None]
-        if person:
-            person_mapping = self.family.person(person)
-            group_ids = list(person_mapping.group_ids)
-            member_id = person_mapping.member_id
-        elif group:
-            group_ids = [self.family.group(group).id]
+        if mapping:
+            group_ids = list(mapping.group_ids)
         else:
-            group_ids = [None]
-        raw_events: list[dict[str, Any]] = []
-        seen: set[str] = set()
+            group_ids = [self.family.group(group).id if group is not None else None]
+        result: dict[str, EventSummary] = {}
         for group_id in group_ids:
-            for event in await self._events_raw(days=days, group_id=group_id, from_days=from_days):
-                event_id = _required_id(event, "event")
-                if event_id not in seen:
-                    seen.add(event_id)
-                    raw_events.append(event)
-        result = [self._event_summary(event, person, member_id) for event in raw_events]
-        return sorted(result, key=_event_sort_key)
+            member = mapping.member_for(group_id) if mapping and group_id else None
+            for event in await self._events_raw(window, group_id):
+                summary = self._event_summary(event, person, member, group_id)
+                result[summary.id] = summary
+        return sorted(result.values(), key=_event_sort_key)
 
     async def event(self, event_id: str) -> EventDetail:
-        if not event_id.strip():
+        event_id = event_id.strip()
+        if not event_id or event_id in {".", ".."}:
             raise NotFoundError("Event ID is required.")
+
+        # SDK list rows already carry the event details. Look across fresh pages
+        # from every group before asking for an event outside those windows.
+        cached = self.cache.find_in_maps("events:", event_id)
+        if cached is not None:
+            return self._event_detail(_dict_value(cached, "event"))
 
         async def load() -> EventDetail:
             raw = _dict_value(
-                await self.api.call("event", lambda: self.api.client.get_event(event_id.strip())),
+                await self.api.call("event", lambda: self.api.client.get_event(event_id)),
                 "event",
             )
+            if _required_id(raw, "event") != event_id:
+                raise UpstreamError("Spond returned a different event.")
             return self._event_detail(raw)
 
-        return await self.cache.get_or_load(
-            f"event:{event_id.strip()}", EVENTS_TTL, load, EventDetail
-        )
+        return await self.cache.get_or_load(f"event:{event_id}", ATTENDANCE_TTL, load, EventDetail)
 
     async def unanswered(self, person: str, days: int, from_days: int = 0) -> list[EventSummary]:
-        _validate_window(days, from_days)
-        mapping = self.family.person(person)
-        key = f"attendance:{mapping.member_id}:{days}:{from_days}"
-
-        async def load() -> list[EventSummary]:
-            events = await self.upcoming(person=person, days=days, from_days=from_days)
-            return [
-                event
-                for event in events
-                if event.attendance is not None and event.attendance.status == "unanswered"
-            ]
-
-        return await self.cache.get_or_load(key, ATTENDANCE_TTL, load, list)
+        events = await self.upcoming(person=person, days=days, from_days=from_days)
+        now = self.clock()
+        pending = [
+            event
+            for event in events
+            if not event.cancelled
+            and event.attendance is not None
+            and event.attendance.status == "unanswered"
+            and event.start is not None
+            and event.start > now
+            and (event.response_deadline is None or event.response_deadline > now)
+        ]
+        return sorted(
+            pending, key=lambda e: e.response_deadline or datetime.max.replace(tzinfo=UTC)
+        )
 
     async def attendance(
         self, *, person: str | None, days: int, from_days: int = 0
@@ -137,11 +170,11 @@ class SpondService:
         return sorted(combined, key=_event_sort_key)
 
     async def search(self, query: str, days: int, from_days: int = 0) -> list[EventSummary]:
-        _validate_window(days, from_days)
+        window = Window.upcoming(self.clock(), days, from_days)
         if not query.strip():
             raise NotFoundError("Search query is required.")
-        raw = await self._events_raw(days=days, group_id=None, from_days=from_days)
-        needle = query.casefold()
+        raw = await self._events_raw(window, None)
+        needle = query.strip().casefold()
         matches = [
             event
             for event in raw
@@ -169,7 +202,7 @@ class SpondService:
             return _dict_list(result)
 
         raw = await self.cache.get_or_load(cache_key, POSTS_TTL, load, list)
-        cutoff = datetime.now(UTC) - since
+        cutoff = self.clock() - since
         posts: list[PostSummary] = []
         for item in raw:
             timestamp = parse_timestamp(item.get("timestamp"))
@@ -185,6 +218,8 @@ class SpondService:
                     comment_count=len(item.get("comments") or []),
                 )
             )
+        if len(raw) >= 100 and len(posts) >= 100:
+            raise IncompleteResultsError("Spond post limit reached. Try a shorter duration.")
         return sorted(
             posts,
             key=lambda post: post.timestamp or datetime.min.replace(tzinfo=UTC),
@@ -201,22 +236,37 @@ class SpondService:
     ) -> WriteResult:
         self._require_write(confirm)
         mapping = self.family.person(person)
+        event_id = event_id.strip()
+        if not event_id or any(c in event_id for c in "/?#") or event_id in {".", ".."}:
+            raise NotFoundError("Invalid event ID.")
+        member_id = mapping.member_id
+        if mapping.member_ids:
+            group = (await self.event(event_id)).group_id
+            if group is None or group not in mapping.group_ids:
+                raise ConfigurationError("Cannot determine the member for this event.")
+            member_id = mapping.member_for(group)
         payload = {"accepted": "true" if accept else "false"}
-        result = _dict_value(
-            await self.api.call(
-                "respond",
-                lambda: self.api.client.change_response(event_id, mapping.member_id, payload),
-                retry_safe=False,
-            ),
-            "response",
-        )
-        if "error" in result:
-            raise UpstreamError("Spond did not confirm the attendance update.")
-        expected_key = "acceptedIds" if accept else "declinedIds"
-        ids = result.get(expected_key)
-        if not isinstance(ids, list) or mapping.member_id not in ids:
-            raise UpstreamError("Spond did not confirm the attendance update.")
-        self.cache.invalidate("events:", f"event:{event_id}", "attendance:")
+        try:
+            result = _dict_value(
+                await self.api.call(
+                    "respond",
+                    lambda: self.api.client.change_response(event_id, member_id, payload),
+                    retry_safe=False,
+                ),
+                "response",
+            )
+        except (UpstreamError, UpstreamTimeoutError) as exc:
+            raise UnconfirmedWriteError(
+                "Attendance update unconfirmed. Check Spond before retrying."
+            ) from exc
+        finally:
+            self.cache.invalidate("events:", f"event:{event_id}", "attendance:")
+        if "error" in result or _attendance_status(result, member_id) != (
+            "accepted" if accept else "declined"
+        ):
+            raise UnconfirmedWriteError(
+                "Attendance update unconfirmed. Check Spond before retrying."
+            )
         return WriteResult(
             ok=True,
             operation="respond",
@@ -228,47 +278,180 @@ class SpondService:
         if not text.strip():
             raise NotFoundError("Message text cannot be empty.")
         target = self.family.recipient(recipient)
-        result = _dict_value(
-            await self.api.call(
-                "message",
-                lambda: self.api.client.send_message(
-                    text=text,
-                    user=target.member_id,
-                    group_uid=target.group_id,
+        try:
+            result = _dict_value(
+                await self.api.call(
+                    "message",
+                    lambda: self.api.client.send_message(
+                        text=text,
+                        user=target.member_id,
+                        group_uid=target.group_id,
+                    ),
+                    retry_safe=False,
                 ),
-                retry_safe=False,
-            ),
-            "message response",
-        )
-        if "error" in result:
-            raise UpstreamError("Spond did not confirm the message send.")
+                "message response",
+            )
+        except (UpstreamError, UpstreamTimeoutError) as exc:
+            raise UnconfirmedWriteError(
+                "Message unconfirmed. Check Spond before retrying."
+            ) from exc
+        identifier = result.get("id")
+        if (
+            "error" in result
+            or result.get("success") is False
+            or result.get("ok") is False
+            or not isinstance(identifier, str)
+            or not identifier.strip()
+        ):
+            raise UnconfirmedWriteError("Message unconfirmed. Check Spond before retrying.")
         return WriteResult(ok=True, operation="message", status="sent")
+
+    async def family_events(self, days: int = 7) -> list[FamilyEvent]:
+        return await self._family_events(Window.upcoming(self.clock(), days))
+
+    async def _family_events(self, window: Window) -> list[FamilyEvent]:
+        if not self.family.people:
+            raise ConfigurationError("No family members configured. Run spond setup.")
+        groups: dict[str, list[tuple[str, str]]] = {}
+        for alias, mapping in self.family.people.items():
+            for group_id in mapping.group_ids:
+                groups.setdefault(group_id, []).append((alias, mapping.member_for(group_id)))
+        result: dict[str, FamilyEvent] = {}
+        for group_id, members in groups.items():
+            for raw in await self._events_raw(window, group_id):
+                summary = self._event_summary(raw, None, None, group_id)
+                responses = _nested_dict(raw.get("responses"))
+                people = [
+                    AttendanceSummary(person=name, status=_attendance_status(responses, member))
+                    for name, member in members
+                ]
+                previous = result.get(summary.id)
+                if previous:
+                    known = {p.person: p for p in previous.people}
+                    known.update(
+                        (p.person, p)
+                        for p in people
+                        if p.person not in known or known[p.person].status == "unknown"
+                    )
+                    people = list(known.values())
+                result[summary.id] = FamilyEvent(
+                    **summary.model_dump(),
+                    people=people,
+                    description=str(raw.get("description") or "").strip() or None,
+                )
+        return sorted(result.values(), key=_event_sort_key)
+
+    async def deadlines(self, days: int = 30, person: str | None = None) -> list[Deadline]:
+        if person is not None:
+            self.family.person(person)
+        return overview.deadlines(await self.family_events(days), self.clock(), person)
+
+    async def conflicts(
+        self, days: int = 7, busy: list[BusyPeriod] | None = None
+    ) -> list[Conflict]:
+        now = self.clock()
+        window = Window.upcoming(now, days)
+        return overview.conflicts(await self._family_events(window), busy or [], now)
+
+    async def _changes(
+        self,
+        view: Literal["morning", "changes"],
+        now: datetime,
+        until: datetime,
+        events: list[FamilyEvent],
+    ) -> ChangeReport:
+        posts: list[PostSummary] = []
+        try:
+            for group in self.family.groups:
+                posts.extend(await self.posts(group, timedelta(days=7)))
+        except SpondAssistantError as exc:
+            # Do not consume the last complete baseline on partial results.
+            return ChangeReport(status="unavailable", warnings=[f"Innlegg utilgjengelige. {exc}"])
+        return self.history.compare(view, now, until, events, posts)
+
+    async def changes(self) -> ChangeReport:
+        now = self.clock()
+        window = Window.upcoming(now, 30)
+        return await self._changes("changes", now, window.stop, await self._family_events(window))
+
+    async def morning(self, busy: list[BusyPeriod] | None = None) -> MorningReport:
+        now = self.clock()
+        day = now.astimezone(OSLO).date()
+        midnight = datetime.combine(day, time.min, OSLO)
+        tomorrow = (midnight + timedelta(days=1)).astimezone(UTC)
+        window = Window.upcoming(midnight, 30)
+        events = await self._family_events(window)
+        today = [
+            e
+            for e in events
+            if e.start and (e.meeting_time or e.start) < tomorrow and (e.end or e.start) > now
+        ]
+        warnings: list[str] = []
+        if any(p.status == "unknown" for e in today for p in e.people):
+            warnings.append("Ukjent svarstatus er ikke regnet som bekreftet deltakelse.")
+        if any(e.end is None and not e.cancelled for e in today):
+            warnings.append("Aktiviteter uten sluttid er utelatt fra kollisjonssjekken.")
+        return MorningReport(
+            day=day,
+            today=today,
+            deadlines=[
+                item
+                for item in overview.deadlines(events, now)
+                if (item.deadline or item.start) < tomorrow
+            ],
+            conflicts=overview.conflicts(today, busy or [], now),
+            changes=await self._changes("morning", now, window.stop, events),
+            warnings=warnings,
+        )
 
     async def close(self) -> None:
         await close_client(self.api.client)
 
-    async def _events_raw(
-        self, *, days: int, group_id: str | None, from_days: int = 0
-    ) -> list[dict[str, Any]]:
-        now = datetime.now(UTC)
-        minimum = now + timedelta(days=from_days)
-        cache_key = f"events:{group_id or 'all'}:{days}:{from_days}"
+    async def _events_raw(self, window: Window, group_id: str | None) -> list[dict[str, Any]]:
+        cover = window.covering_days()
+        cache_key = f"events:{group_id!r}:{cover.start.date()}:{cover.stop.date()}"
 
-        async def load() -> list[dict[str, Any]]:
+        async def fetch(bounds: Window) -> list[dict[str, Any]]:
             result = await self.api.call(
                 "events",
                 lambda: self.api.client.get_events(
-                    min_start=minimum,
-                    max_end=minimum + timedelta(days=days),
+                    min_start=bounds.start,
+                    max_start=bounds.stop,
                     group_id=group_id,
+                    max_events=PAGE_SIZE,
                 ),
             )
             return _dict_list(result)
 
-        return await self.cache.get_or_load(cache_key, EVENTS_TTL, load, list)
+        async def load() -> dict[str, dict[str, Any]]:
+            rows: dict[str, dict[str, Any]] = {}
+            for row in await fetch_pages(cover, fetch):
+                if group_id and _group_id(row) not in (None, group_id):
+                    raise IncompleteResultsError("Spond returned an event for a different group.")
+                if parse_timestamp(row.get("startTimestamp")) is None:
+                    raise IncompleteResultsError(
+                        "Spond returned an event without a valid start time."
+                    )
+                if group_id and not _group_id(row):
+                    row = {**row, "groupId": group_id}
+                rows[_required_id(row, "event")] = row
+            return rows
+
+        # All event rows contain response lists. Keep a single freshness boundary.
+        indexed = await self.cache.get_or_load(cache_key, EVENTS_TTL, load, dict)
+        return [
+            row
+            for row in indexed.values()
+            if (start := parse_timestamp(row.get("startTimestamp"))) is not None
+            and window.start <= start < window.stop
+        ]
 
     def _event_summary(
-        self, raw: dict[str, Any], person: str | None, member_id: str | None
+        self,
+        raw: dict[str, Any],
+        person: str | None,
+        member_id: str | None,
+        group_id: str | None = None,
     ) -> EventSummary:
         responses = _nested_dict(raw.get("responses"))
         location = _nested_dict(raw.get("location"))
@@ -278,12 +461,17 @@ class SpondService:
                 person=person,
                 status=_attendance_status(responses, member_id),
             )
+        group_id = group_id or _group_id(raw)
         return EventSummary(
+            group_id=group_id,
+            group_name=self.labels.get(group_id) if group_id else None,
+            response_deadline=_deadline(raw),
+            meeting_time=parse_timestamp(raw.get("meetupTimestamp") or raw.get("meetingTimestamp")),
             id=_required_id(raw, "event"),
             heading=str(raw.get("heading") or "Untitled event"),
             start=parse_timestamp(raw.get("startTimestamp")),
             end=parse_timestamp(raw.get("endTimestamp")),
-            location=str(location.get("feature")) if location.get("feature") else None,
+            location=str(location.get("feature") or location.get("address") or "").strip() or None,
             cancelled=bool(raw.get("cancelled", False)),
             attendance=response,
         )
@@ -298,7 +486,6 @@ class SpondService:
             address=str(location.get("address")) if location.get("address") else None,
             latitude=_optional_float(location.get("latitude")),
             longitude=_optional_float(location.get("longitude")),
-            response_deadline=parse_timestamp(raw.get("rsvpDate")),
             accepted_count=len(responses.get("acceptedIds") or []),
             declined_count=len(responses.get("declinedIds") or []),
             unanswered_count=len(responses.get("unansweredIds") or []),
@@ -318,23 +505,40 @@ def parse_timestamp(value: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     except ValueError:
         return None
 
 
+def _group_id(raw: dict[str, Any]) -> str | None:
+    group = _nested_dict(_nested_dict(raw.get("recipients")).get("group"))
+    identifier = group.get("id") or raw.get("groupId")
+    return identifier if isinstance(identifier, str) else None
+
+
+def _deadline(raw: dict[str, Any]) -> datetime | None:
+    value = raw.get("rsvpDate")
+    deadline = parse_timestamp(value)
+    if value and deadline is None:
+        raise IncompleteResultsError("Invalid response deadline from Spond.")
+    return deadline
+
+
 def _attendance_status(
     responses: dict[str, Any], member_id: str
-) -> Literal["accepted", "declined", "unanswered", "unknown"]:
-    statuses: tuple[tuple[str, Literal["accepted", "declined", "unanswered"]], ...] = (
-        ("acceptedIds", "accepted"),
-        ("declinedIds", "declined"),
-        ("unansweredIds", "unanswered"),
-    )
-    for key, status in statuses:
-        if member_id in (responses.get(key) or []):
-            return status
-    return "unknown"
+) -> Literal["accepted", "declined", "unanswered", "waiting", "unknown"]:
+    statuses: dict[str, Literal["accepted", "declined", "unanswered", "waiting"]] = {
+        "acceptedIds": "accepted",
+        "declinedIds": "declined",
+        "unansweredIds": "unanswered",
+        "waitinglistIds": "waiting",
+    }
+    matches: list[Literal["accepted", "declined", "unanswered", "waiting"]] = [
+        status
+        for key, status in statuses.items()
+        if isinstance(responses.get(key), list) and member_id in responses[key]
+    ]
+    return matches[0] if len(matches) == 1 else "unknown"
 
 
 def _dict_list(value: object) -> list[dict[str, Any]]:
@@ -367,13 +571,6 @@ def _required_id(value: dict[str, Any], kind: str) -> str:
 
 def _optional_float(value: object) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
-
-
-def _validate_window(days: int, from_days: int) -> None:
-    if days < 1 or days > 365:
-        raise NotFoundError("Days must be between 1 and 365.")
-    if from_days < 0 or from_days > 365:
-        raise NotFoundError("From-days must be between 0 and 365.")
 
 
 def _event_sort_key(event: EventSummary) -> datetime:

@@ -1,0 +1,86 @@
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+from typer.testing import CliRunner
+
+from spond_assistant.cli import app
+from spond_assistant.config import FamilyConfig, load_family_config
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def setup_env(tmp_path, monkeypatch):
+    path = tmp_path / "settings" / "family.yaml"
+    monkeypatch.setenv("SPOND_CONFIG", str(path))
+    monkeypatch.setenv("SPOND_USERNAME", "fake-private-user")
+    monkeypatch.setenv("SPOND_PASSWORD", "fake-private-password")
+    service = AsyncMock()
+    service.directory.return_value = [
+        {"id": "G1", "name": "One", "members": [{"firstName": "Test person", "id": "A"}]},
+        {"id": "G2", "name": "Two", "members": [{"firstName": "Test person", "id": "B"}]},
+    ]
+    monkeypatch.setattr("spond_assistant.setup.create_service", lambda settings: service)
+    return path, service
+
+
+def test_wizard_uses_stable_group_members_and_doctor_checks_them(setup_env):
+    path, service = setup_env
+    result = runner.invoke(app, ["setup"], input="1\nteam\n1\nn\nkid\n1\nclub\n1\nn\nkid\ny\ny\n")
+    assert result.exit_code == 0, result.output
+    assert "Test person" not in path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o600
+    member = load_family_config(path).person("KID")
+    assert member.member_for("G1") == "A" and member.member_for("G2") == "B"
+    diagnosis = runner.invoke(app, ["doctor"])
+    assert diagnosis.exit_code == 0, diagnosis.output
+    assert not json.loads(diagnosis.stdout)["online_verified"]
+    service.directory.assert_awaited_once()
+    result = runner.invoke(app, ["doctor", "--online"])
+    assert result.exit_code == 0 and json.loads(result.stdout)["online_verified"]
+    assert "fake-private" not in result.output and "Test person" not in result.output
+    service.directory.return_value = []
+    result = runner.invoke(app, ["doctor", "--online"])
+    assert result.exit_code == 1 and not json.loads(result.stdout)["online_verified"]
+    assert service.close.await_count == 3
+
+
+def test_wizard_never_replaces_a_file(setup_env):
+    path, service = setup_env
+    path.parent.mkdir()
+    path.write_text("original")
+    result = runner.invoke(app, ["setup"])
+    assert result.exit_code == 1
+    assert path.read_text() == "original"
+    service.directory.assert_not_called()
+
+
+def test_wizard_cancel_does_not_save(setup_env):
+    path, _ = setup_env
+    result = runner.invoke(app, ["setup"], input="1\nteam\n1\ny\ncoach\n0\nn\n")
+    assert result.exit_code == 0 and not path.exists()
+
+
+def test_doctor_reports_missing_config_and_credentials_without_network(setup_env, monkeypatch):
+    path, service = setup_env
+    monkeypatch.delenv("SPOND_PASSWORD")
+    result = runner.invoke(app, ["doctor", "--online"])
+    assert result.exit_code == 1 and len(json.loads(result.stdout)["issues"]) == 2
+    assert "fake-private-user" not in result.output and not path.exists()
+    service.directory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"groups": {"x": {"id": "1", "label": "X"}, "X": {"id": "2", "label": "Y"}}},
+        {
+            "groups": {"x": {"id": "1", "label": "X"}},
+            "people": {"kid": {"member_id": "X", "group_ids": ["1"], "member_ids": {"2": "M"}}},
+        },
+    ],
+)
+def test_ambiguous_mappings_rejected(data):
+    with pytest.raises(ValueError):
+        FamilyConfig.model_validate(data)

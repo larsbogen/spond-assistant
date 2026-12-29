@@ -8,7 +8,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import TypeVar, cast
 
 T = TypeVar("T")
 
@@ -25,10 +25,14 @@ class _Guard:
 
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     waiters: int = 0
+    invalidated: bool = False
 
 
 class TTLCache:
-    def __init__(self) -> None:
+    def __init__(self, capacity: int = 512) -> None:
+        if capacity < 1:
+            raise ValueError("Cache capacity must be positive.")
+        self.capacity = capacity
         self._entries: dict[str, _Entry] = {}
         self._guards: dict[str, _Guard] = {}
 
@@ -43,8 +47,29 @@ class TTLCache:
             return None
         return value
 
+    def find_in_maps(self, prefix: str, item_key: str) -> object | None:
+        """Read the newest matching row without extending its source page's lifetime."""
+        now = time.monotonic()
+        for key, entry in reversed(self._entries.items()):
+            if not key.startswith(prefix) or entry.expires_at <= now:
+                continue
+            value = entry.value
+            if isinstance(value, dict):
+                rows = cast(dict[str, object], value)
+                if item_key in rows:
+                    return copy.deepcopy(rows[item_key])
+        return None
+
     def set(self, key: str, value: object, ttl: float) -> None:
-        self._entries[key] = _Entry(copy.deepcopy(value), time.monotonic() + ttl)
+        now = time.monotonic()
+        self._entries.pop(key, None)
+        if len(self._entries) >= self.capacity:
+            expired = [k for k, v in self._entries.items() if v.expires_at <= now]
+            for expired_key in expired:
+                del self._entries[expired_key]
+            if len(self._entries) >= self.capacity:
+                self._entries.pop(next(iter(self._entries)))
+        self._entries[key] = _Entry(copy.deepcopy(value), now + ttl)
 
     @asynccontextmanager
     async def _guarded(self, key: str) -> AsyncGenerator[None, None]:
@@ -81,14 +106,20 @@ class TTLCache:
             cached = self.get(key, expected)
             if cached is not None:
                 return cached
+            guard = self._guards[key]
+            guard.invalidated = False
             value = await loader()
-            self.set(key, value, ttl)
+            if not guard.invalidated:
+                self.set(key, value, ttl)
             return copy.deepcopy(value)
 
     def invalidate(self, *prefixes: str) -> None:
+        for key, guard in self._guards.items():
+            if key.startswith(prefixes):
+                guard.invalidated = True
         for key in list(self._entries):
             if any(key.startswith(prefix) for prefix in prefixes):
                 self._entries.pop(key, None)
 
     def clear(self) -> None:
-        self._entries.clear()
+        self.invalidate("")

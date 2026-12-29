@@ -7,16 +7,20 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, TypeVar
 
 import typer
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
+from .briefing import render_morning
 from .config import load_settings
 from .errors import SpondAssistantError
 from .factory import create_service
 from .logging import configure_logging
+from .models import BusyPeriod
 from .service import SpondService
+from .setup import config_path, diagnose, setup
 
 app = typer.Typer(
     name="spond",
@@ -53,14 +57,100 @@ async def _with_service(action: Callable[[SpondService], Awaitable[T]]) -> T:
         await service.close()
 
 
-def _run(
-    action: Callable[[SpondService], Awaitable[BaseModel | Sequence[BaseModel]]],
+def _execute(
+    action: Callable[[SpondService], Awaitable[T]],
+    display: Callable[[T], None],
 ) -> None:
     try:
-        _print_result(asyncio.run(_with_service(action)))
+        display(asyncio.run(_with_service(action)))
     except SpondAssistantError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
+
+
+def _run(action: Callable[[SpondService], Awaitable[BaseModel | Sequence[BaseModel]]]) -> None:
+    _execute(action, _print_result)
+
+
+@app.command("setup")
+def setup_command(
+    output: Annotated[Path | None, typer.Option("--output", help="New family YAML path.")] = None,
+) -> None:
+    """Select groups and people by number locally, without copying IDs."""
+    try:
+        asyncio.run(setup(output or config_path()))
+    except SpondAssistantError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command("doctor")
+def doctor(online: Annotated[bool, typer.Option("--online")] = False) -> None:
+    """Check configuration offline or verify group and member mappings with Spond."""
+    report = asyncio.run(diagnose(online))
+    _print_result(report)
+    if report.issues:
+        raise typer.Exit(1)
+
+
+Days = Annotated[int, typer.Option("--days", min=1, max=365)]
+BusyFile = Annotated[
+    Path | None, typer.Option("--busy-file", help="JSON list of calendar intervals.")
+]
+
+
+def _busy(path: Path | None) -> list[BusyPeriod]:
+    if path is None:
+        return []
+    try:
+        return TypeAdapter(list[BusyPeriod]).validate_json(path.read_bytes())
+    except (OSError, ValueError):
+        raise typer.BadParameter(
+            "Use a JSON list of start/end timestamps with time zones.", param_hint="--busy-file"
+        ) from None
+
+
+@app.command("family")
+def family(days: Days = 7) -> None:
+    """Show a single chronological schedule with each person's response."""
+    _run(lambda service: service.family_events(days))
+
+
+@app.command("deadlines")
+def deadlines(
+    days: Days = 30,
+    person: Annotated[str | None, typer.Option("--person")] = None,
+) -> None:
+    """List unanswered invitations by deadline, with expired ones separate."""
+    _run(lambda service: service.deadlines(days, person))
+
+
+@app.command("conflicts")
+def conflicts(days: Days = 7, busy_file: BusyFile = None) -> None:
+    """Check for overlapping activities and optional calendar intervals."""
+    busy = _busy(busy_file)
+    _run(lambda service: service.conflicts(days, busy))
+
+
+@app.command("changes")
+def changes() -> None:
+    """Compare events and recent posts against the last successful check."""
+    _run(lambda service: service.changes())
+
+
+@app.command("morning")
+def morning(
+    busy_file: BusyFile = None,
+    text: Annotated[bool, typer.Option("--text", help="Show a short Norwegian briefing.")] = False,
+) -> None:
+    """Return today's family agenda, conflicts, deadlines and changes in Oslo time."""
+    busy = _busy(busy_file)
+    if text:
+        _execute(
+            lambda service: service.morning(busy), lambda report: typer.echo(render_morning(report))
+        )
+    else:
+        _run(lambda service: service.morning(busy))
 
 
 @app.command("groups")

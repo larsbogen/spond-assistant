@@ -27,6 +27,11 @@ class GroupMapping(StrictModel):
 class PersonMapping(StrictModel):
     member_id: str = Field(min_length=1)
     group_ids: list[str] = Field(min_length=1)
+    # A person can have a different member record in each team.
+    member_ids: dict[str, str] = Field(default_factory=dict)
+
+    def member_for(self, group_id: str) -> str:
+        return self.member_ids.get(group_id, self.member_id)
 
 
 class RecipientMapping(StrictModel):
@@ -41,10 +46,26 @@ class FamilyConfig(StrictModel):
 
     @model_validator(mode="after")
     def validate_stable_mappings(self) -> FamilyConfig:
+        for aliases in (self.groups.keys(), self.people.keys(), self.recipients.keys()):
+            if any(not name or name.strip() != name for name in aliases) or len(
+                {name.casefold() for name in aliases}
+            ) != len(aliases):
+                raise ValueError("aliases must be unique and non-blank")
+        for person in self.people.values():
+            if set(person.member_ids) - set(person.group_ids) or len(person.group_ids) != len(
+                set(person.group_ids)
+            ):
+                raise ValueError("member overrides require unique configured groups")
+            if any(not person.member_for(group).strip() for group in person.group_ids):
+                raise ValueError("member IDs cannot be blank")
         group_ids = [group.id for group in self.groups.values()]
         if len(group_ids) != len(set(group_ids)):
             raise ValueError("group IDs must be unique")
-        member_ids = [person.member_id for person in self.people.values()]
+        member_ids = [
+            (group, person.member_for(group))
+            for person in self.people.values()
+            for group in person.group_ids
+        ]
         if len(member_ids) != len(set(member_ids)):
             raise ValueError("person member IDs must be unique")
         known = set(group_ids)
@@ -81,22 +102,25 @@ class FamilyConfig(StrictModel):
             return direct
         person = _lookup_alias_optional(self.people, alias)
         if person is not None and len(person.group_ids) == 1:
-            return RecipientMapping(member_id=person.member_id, group_id=person.group_ids[0])
+            return RecipientMapping(
+                member_id=person.member_for(person.group_ids[0]), group_id=person.group_ids[0]
+            )
         raise ConfigurationError(
             "Unknown or ambiguous recipient; configure recipients.<alias> in family YAML."
         )
 
 
 class Settings(StrictModel):
-    username: str
-    password: str
+    username: str = Field(repr=False)
+    password: str = Field(repr=False)
+    state_dir: Path = Path("~/.local/state/spond-assistant").expanduser()
     family: FamilyConfig
     read_only: bool = True
     request_timeout: float = Field(default=20.0, gt=0, le=120)
     max_retries: int = Field(default=2, ge=0, le=5)
     rate_limit_per_second: float = Field(default=2.0, gt=0, le=20)
     log_level: str = "INFO"
-    mcp_auth_token: str = ""
+    mcp_auth_token: str = Field(default="", repr=False)
     host: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1, le=65535)
 
@@ -136,7 +160,7 @@ def parse_bool(value: str, *, name: str) -> bool:
 def load_family_config(path: Path) -> FamilyConfig:
     if not path.exists():
         raise ConfigurationError(
-            f"Family configuration not found at {path}. Copy family.example.yaml first."
+            f"Family configuration not found at {path}. Run spond setup first."
         )
     try:
         loaded: object = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -150,18 +174,21 @@ def load_family_config(path: Path) -> FamilyConfig:
         raise ConfigurationError("Family configuration is invalid.") from exc
 
 
-def load_settings(*, require_credentials: bool = True) -> Settings:
+def load_settings(*, require_credentials: bool = True, setup: bool = False) -> Settings:
     username = os.getenv("SPOND_USERNAME", "")
     password = os.getenv("SPOND_PASSWORD", "")
     if require_credentials and (not username or not password):
         raise ConfigurationError("SPOND_USERNAME and SPOND_PASSWORD must be set.")
     config_path = Path(os.getenv("SPOND_CONFIG", str(DEFAULT_CONFIG_PATH))).expanduser()
-    family = load_family_config(config_path)
+    family = FamilyConfig() if setup else load_family_config(config_path)
     try:
         return Settings(
             username=username,
             password=password,
             family=family,
+            state_dir=Path(
+                os.getenv("SPOND_STATE_DIR", "~/.local/state/spond-assistant")
+            ).expanduser(),
             read_only=parse_bool(os.getenv("SPOND_READ_ONLY", "true"), name="SPOND_READ_ONLY"),
             request_timeout=float(os.getenv("SPOND_TIMEOUT_SECONDS", "20")),
             max_retries=int(os.getenv("SPOND_MAX_RETRIES", "2")),

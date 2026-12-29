@@ -25,3 +25,8 @@ config/family.yaml
 config/family.*.yaml
 
 binaries/
+
+# Local snapshots and calendar data
+morning.json
+changes.json
+busy.json

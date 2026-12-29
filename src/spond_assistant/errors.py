@@ -39,3 +39,11 @@ class UpstreamTimeoutError(SpondAssistantError):
 
 class UpstreamError(SpondAssistantError):
     """A safe, normalized upstream API failure."""
+
+
+class IncompleteResultsError(UpstreamError):
+    """A complete overview cannot be produced from the response."""
+
+
+class UnconfirmedWriteError(UpstreamError):
+    """The operation may have succeeded and must not be retried automatically."""

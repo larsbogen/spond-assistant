@@ -11,7 +11,7 @@ from typing import Any
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -22,7 +22,7 @@ from .config import Settings, load_settings
 from .errors import SpondAssistantError
 from .factory import create_service
 from .logging import configure_logging
-from .models import OutputModel, PostSummary
+from .models import BusyPeriod, OutputModel, PostSummary
 from .service import SpondService
 
 _service: SpondService | None = None
@@ -41,6 +41,23 @@ _EMPTY_GROUPS_INPUT = GroupsInput()
 
 class EventsInput(ToolInput):
     person: str
+    days: int = Field(default=7, ge=1, le=365)
+
+
+class FamilyInput(ToolInput):
+    days: int = Field(default=7, ge=1, le=365)
+
+
+class DeadlinesInput(ToolInput):
+    person: str | None = None
+    days: int = Field(default=30, ge=1, le=365)
+
+
+class MorningInput(ToolInput):
+    busy: list[BusyPeriod] = Field(default_factory=list[BusyPeriod], max_length=500)
+
+
+class ConflictsInput(MorningInput):
     days: int = Field(default=7, ge=1, le=365)
 
 
@@ -92,7 +109,7 @@ class RespondInput(ToolInput):
     person: str
     accept: bool = False
     decline: bool = False
-    confirm: bool = False
+    confirm: StrictBool = False
 
     @model_validator(mode="after")
     def exactly_one_response(self) -> RespondInput:
@@ -105,13 +122,13 @@ class LegacyRespondInput(ToolInput):
     event_id: str = Field(min_length=1)
     kid_name: str
     accept: bool
-    confirm: bool = False
+    confirm: StrictBool = False
 
 
 class MessageInput(ToolInput):
     recipient: str
     text: str = Field(min_length=1)
-    confirm: bool = False
+    confirm: StrictBool = False
 
 
 @asynccontextmanager
@@ -175,6 +192,42 @@ async def _event_payload(event_id: str) -> dict[str, Any]:
 async def groups_tool(input: GroupsInput = _EMPTY_GROUPS_INPUT) -> dict[str, Any]:
     """List Spond groups with stable IDs and member counts."""
     return await _groups_payload()
+
+
+_FAMILY = FamilyInput()
+_DEADLINES = DeadlinesInput()
+_MORNING = MorningInput()
+_CONFLICTS = ConflictsInput()
+
+
+@mcp.tool(name="family", structured_output=True)
+async def family_tool(input: FamilyInput = _FAMILY) -> dict[str, Any]:
+    """Show a shared schedule including one status per configured person."""
+    return await _safe(_get_service().family_events(input.days))
+
+
+@mcp.tool(name="deadlines", structured_output=True)
+async def deadlines_tool(input: DeadlinesInput = _DEADLINES) -> dict[str, Any]:
+    """Prioritize unanswered events by RSVP deadline, separating expired ones."""
+    return await _safe(_get_service().deadlines(input.days, input.person))
+
+
+@mcp.tool(name="conflicts", structured_output=True)
+async def conflicts_tool(input: ConflictsInput = _CONFLICTS) -> dict[str, Any]:
+    """Check for overlaps, optionally including calendar busy intervals with UTC offsets."""
+    return await _safe(_get_service().conflicts(input.days, input.busy))
+
+
+@mcp.tool(name="changes", structured_output=True)
+async def changes_tool() -> dict[str, Any]:
+    """Compare events and posts, then replace the local changes baseline."""
+    return await _safe(_get_service().changes())
+
+
+@mcp.tool(name="morning", structured_output=True)
+async def morning_tool(input: MorningInput = _MORNING) -> dict[str, Any]:
+    """Today's Oslo agenda, deadlines and conflicts. Updates a separate local morning baseline."""
+    return await _safe(_get_service().morning(input.busy))
 
 
 @mcp.tool(name="events", structured_output=True)

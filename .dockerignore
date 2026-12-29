@@ -21,3 +21,6 @@ family.*.yaml
 !family.example.yaml
 .gitignore
 .dockerignore
+morning.json
+changes.json
+busy.json
