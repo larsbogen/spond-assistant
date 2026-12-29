@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Annotated, TypeVar, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -39,7 +39,24 @@ class RecipientMapping(StrictModel):
     group_id: str = Field(min_length=1)
 
 
+Minutes = Annotated[int, Field(ge=0, le=720, strict=True)]
+
+
+class TransportConfig(StrictModel):
+    default_minutes: Minutes | None = None
+    buffer_minutes: Minutes = 0
+    venues: dict[str, Minutes] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_venues(self) -> TransportConfig:
+        keys = {key.strip().casefold() for key in self.venues}
+        if "" in keys or len(keys) != len(self.venues):
+            raise ValueError("Venue names must be unique and non-blank.")
+        return self
+
+
 class FamilyConfig(StrictModel):
+    transport: TransportConfig = Field(default_factory=TransportConfig)
     groups: dict[str, GroupMapping] = Field(default_factory=dict)
     people: dict[str, PersonMapping] = Field(default_factory=dict)
     recipients: dict[str, RecipientMapping] = Field(default_factory=dict)
@@ -120,6 +137,8 @@ class Settings(StrictModel):
     max_retries: int = Field(default=2, ge=0, le=5)
     rate_limit_per_second: float = Field(default=2.0, gt=0, le=20)
     log_level: str = "INFO"
+    todoist_token: str = Field(default="", repr=False)
+    todoist_project_id: str | None = None
     mcp_auth_token: str = Field(default="", repr=False)
     host: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1, le=65535)
@@ -194,6 +213,8 @@ def load_settings(*, require_credentials: bool = True, setup: bool = False) -> S
             max_retries=int(os.getenv("SPOND_MAX_RETRIES", "2")),
             rate_limit_per_second=float(os.getenv("SPOND_RATE_LIMIT_PER_SECOND", "2")),
             log_level=parse_log_level(os.getenv("SPOND_LOG_LEVEL", "INFO"), name="SPOND_LOG_LEVEL"),
+            todoist_token=os.getenv("TODOIST_API_TOKEN", "").strip(),
+            todoist_project_id=os.getenv("SPOND_TODOIST_PROJECT_ID", "").strip() or None,
             mcp_auth_token=os.getenv("MCP_AUTH_TOKEN", ""),
             host=os.getenv("SPOND_HTTP_HOST", "127.0.0.1"),
             port=int(os.getenv("SPOND_HTTP_PORT", os.getenv("PORT", "8080"))),

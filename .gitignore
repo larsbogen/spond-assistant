@@ -30,3 +30,8 @@ binaries/
 morning.json
 changes.json
 busy.json
+
+# Local calendar snapshots and Trenas invitation files
+*.ics
+*.trenas.json
+trenas.json

@@ -10,6 +10,7 @@ import typer
 import yaml
 from pydantic import BaseModel
 
+from .calendar import calendar_helper
 from .config import (
     DEFAULT_CONFIG_PATH,
     FamilyConfig,
@@ -140,6 +141,9 @@ def _private_open(path: str, flags: int) -> int:
 
 class Diagnosis(BaseModel):
     credentials_present: bool
+    todoist_token_present: bool
+    calendar_helper_available: bool
+    travel_venues: int = 0
     read_only: bool | None = None
     groups: int = 0
     people: int = 0
@@ -149,7 +153,13 @@ class Diagnosis(BaseModel):
 
 async def diagnose(online: bool) -> Diagnosis:
     credentials = bool(os.getenv("SPOND_USERNAME") and os.getenv("SPOND_PASSWORD"))
-    report = Diagnosis(credentials_present=credentials, issues=[])
+    helper = calendar_helper()
+    report = Diagnosis(
+        credentials_present=credentials,
+        todoist_token_present=bool(os.getenv("TODOIST_API_TOKEN", "").strip()),
+        calendar_helper_available=helper.is_file() and os.access(helper, os.X_OK),
+        issues=[],
+    )
     if not credentials:
         report.issues.append("Sett SPOND_USERNAME og SPOND_PASSWORD i prosessmiljøet.")
     try:
@@ -158,6 +168,7 @@ async def diagnose(online: bool) -> Diagnosis:
         report.read_only = settings.read_only
         report.groups = len(family.groups)
         report.people = len(family.people)
+        report.travel_venues = len(family.transport.venues)
         if not family.people:
             report.issues.append("Ingen personer er satt opp. Kjør spond setup med en ny filsti.")
         if config_path().stat().st_mode & 0o077:

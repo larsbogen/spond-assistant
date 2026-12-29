@@ -13,14 +13,18 @@ from typing import Annotated, TypeVar
 import typer
 from pydantic import BaseModel, TypeAdapter
 
-from .briefing import render_morning
+from .briefing import render_coach, render_deadlines, render_family, render_morning, render_trips
+from .calendar import CalendarExport, apple_busy
+from .coaching import TrenasFile
 from .config import load_settings
-from .errors import SpondAssistantError
+from .errors import ConfigurationError, SpondAssistantError
+from .exports import save_private
 from .factory import create_service
 from .logging import configure_logging
-from .models import BusyPeriod
+from .models import BusyPeriod, Conflict, MorningReport, Trip
 from .service import SpondService
 from .setup import config_path, diagnose, setup
+from .windows import Window
 
 app = typer.Typer(
     name="spond",
@@ -29,7 +33,7 @@ app = typer.Typer(
 )
 mcp_app = typer.Typer(help="Run Model Context Protocol transports.", no_args_is_help=True)
 app.add_typer(mcp_app, name="mcp")
-T = TypeVar("T")
+T = TypeVar("T", bound=BaseModel | Sequence[BaseModel])
 
 
 def _json_default(value: object) -> str:
@@ -110,26 +114,60 @@ def _busy(path: Path | None) -> list[BusyPeriod]:
         ) from None
 
 
+TextOption = Annotated[bool, typer.Option("--text", help="Kort oversikt på norsk.")]
+AppleOption = Annotated[
+    bool, typer.Option("--apple-calendar", help="Include local Calendar busy times.")
+]
+GroupOption = Annotated[str, typer.Option("--group", help="Configured group alias.")]
+OutputOption = Annotated[
+    Path, typer.Option("--output", help="New, private file. Never overwritten.")
+]
+
+
+async def _periods(
+    service: SpondService, local: list[BusyPeriod], apple: bool, days: int
+) -> list[BusyPeriod]:
+    if apple:
+        return local + await apple_busy(Window.upcoming(service.clock(), days))
+    return local
+
+
+def _view(
+    action: Callable[[SpondService], Awaitable[T]], render: Callable[[T], str], text: bool
+) -> None:
+    if text:
+        _execute(action, lambda value: typer.echo(render(value)))
+    else:
+        _execute(action, _print_result)
+
+
 @app.command("family")
-def family(days: Days = 7) -> None:
+def family(days: Days = 7, text: TextOption = False) -> None:
     """Show a single chronological schedule with each person's response."""
-    _run(lambda service: service.family_events(days))
+    _view(lambda service: service.family_events(days), render_family, text)
 
 
 @app.command("deadlines")
 def deadlines(
     days: Days = 30,
     person: Annotated[str | None, typer.Option("--person")] = None,
+    text: TextOption = False,
 ) -> None:
     """List unanswered invitations by deadline, with expired ones separate."""
-    _run(lambda service: service.deadlines(days, person))
+    _view(lambda service: service.deadlines(days, person), render_deadlines, text)
 
 
 @app.command("conflicts")
-def conflicts(days: Days = 7, busy_file: BusyFile = None) -> None:
+def conflicts(
+    days: Days = 7, busy_file: BusyFile = None, apple_calendar: AppleOption = False
+) -> None:
     """Check for overlapping activities and optional calendar intervals."""
-    busy = _busy(busy_file)
-    _run(lambda service: service.conflicts(days, busy))
+    local = _busy(busy_file)
+
+    async def fetch(service: SpondService) -> list[Conflict]:
+        return await service.conflicts(days, await _periods(service, local, apple_calendar, days))
+
+    _run(fetch)
 
 
 @app.command("changes")
@@ -141,16 +179,102 @@ def changes() -> None:
 @app.command("morning")
 def morning(
     busy_file: BusyFile = None,
-    text: Annotated[bool, typer.Option("--text", help="Show a short Norwegian briefing.")] = False,
+    apple_calendar: AppleOption = False,
+    text: TextOption = False,
 ) -> None:
-    """Return today's family agenda, conflicts, deadlines and changes in Oslo time."""
-    busy = _busy(busy_file)
-    if text:
-        _execute(
-            lambda service: service.morning(busy), lambda report: typer.echo(render_morning(report))
+    """Today's family agenda, departures, conflicts, deadlines and changes in Oslo time."""
+    local = _busy(busy_file)
+
+    async def fetch(service: SpondService) -> MorningReport:
+        try:
+            periods = await _periods(service, local, apple_calendar, 1)
+        except ConfigurationError as exc:
+            report = await service.morning(local)
+            report.warnings.append(str(exc))
+            return report
+        return await service.morning(periods)
+
+    _view(fetch, render_morning, text)
+
+
+@app.command("coach")
+def coach(
+    group: GroupOption,
+    days: Days = 7,
+    names: Annotated[bool, typer.Option("--names")] = False,
+    text: TextOption = False,
+) -> None:
+    """Review group responses. Names are opt-in and only for invited participants."""
+    _view(lambda s: s.coach(group, days, names=names), render_coach, text)
+
+
+@app.command("transport")
+def transport(
+    days: Days = 7,
+    minutes: Annotated[int | None, typer.Option(min=0, max=720)] = None,
+    buffer: Annotated[int | None, typer.Option(min=0, max=720)] = None,
+    busy_file: BusyFile = None,
+    apple_calendar: AppleOption = False,
+    text: TextOption = False,
+) -> None:
+    """Calculate departures and possible shared-ride needs from local estimates."""
+    local = _busy(busy_file)
+
+    async def fetch(service: SpondService) -> list[Trip]:
+        periods = await _periods(service, local, apple_calendar, days)
+        return await service.travel(days, minutes=minutes, buffer=buffer, busy=periods)
+
+    _view(fetch, render_trips, text)
+
+
+@app.command("calendar")
+def calendar_command(
+    output: OutputOption,
+    days: Days = 30,
+    tentative: Annotated[bool, typer.Option("--tentative")] = False,
+) -> None:
+    """Export accepted activities to a new iCalendar file."""
+
+    if output.suffix.lower() != ".ics":
+        raise typer.BadParameter("Bruk filtypen .ics.", param_hint="--output")
+
+    def save(value: CalendarExport) -> None:
+        save_private(output, value.ics.encode())
+        typer.echo(
+            f"Lagret {value.count} aktiviteter. Uten gyldig sluttid: {value.skipped_without_end}."
         )
+
+    _execute(lambda service: service.calendar(days, tentative=tentative), save)
+
+
+@app.command("trenas")
+def trenas(event_id: str, group: GroupOption, output: OutputOption) -> None:
+    """Export one private invitation for review in Trenas."""
+    if output.suffix.lower() != ".json":
+        raise typer.BadParameter("Bruk filtypen .json.", param_hint="--output")
+
+    def save(value: TrenasFile) -> None:
+        data = value.model_dump_json().encode()
+        if len(data) > 2_000_000:
+            raise ConfigurationError("Filen er for stor for Trenas.")
+        save_private(output, data)
+        typer.echo("Privat fil lagret. Velg den i Trenas under «Hent fra Spond».")
+
+    _execute(lambda service: service.trenas(group, event_id), save)
+
+
+@app.command("todoist")
+def todoist(
+    create: Annotated[str | None, typer.Option("--create", help="Proposal key.")] = None,
+    confirm: Annotated[bool, typer.Option("--confirm")] = False,
+) -> None:
+    """Preview proposed tasks or explicitly create one current suggestion."""
+    if create is None:
+        if confirm:
+            raise typer.BadParameter("Choose one proposal with --create.")
+        _run(lambda service: service.todoist_suggestions())
     else:
-        _run(lambda service: service.morning(busy))
+        _run(lambda service: service.todoist_create(create, confirm=confirm))
 
 
 @app.command("groups")

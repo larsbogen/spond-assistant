@@ -7,7 +7,7 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from . import overview
+from . import calendar, coaching, overview, todoist, transport
 from .api import SafeSpondAPI, close_client
 from .cache import TTLCache
 from .config import FamilyConfig
@@ -35,6 +35,7 @@ from .models import (
     GroupSummary,
     MorningReport,
     PostSummary,
+    Trip,
     WriteResult,
 )
 from .windows import OSLO, PAGE_SIZE, Window, fetch_pages
@@ -58,6 +59,8 @@ class SpondService:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         state_dir: Path | None = None,
         account: str = "",
+        todoist_token: str = "",
+        todoist_project: str | None = None,
     ) -> None:
         self.api = api
         self.family = family
@@ -65,10 +68,12 @@ class SpondService:
         self.cache = cache or TTLCache()
         self.clock = clock
         self.history = History(state_dir, account, family)
+        self.todoist_token = todoist_token
+        self.todoist_project = todoist_project
         self.labels = {g.id: g.label for g in family.groups.values()}
 
     async def directory(self) -> list[dict[str, Any]]:
-        """Transient data for local setup only. Never expose the roster over MCP."""
+        """Transient data for setup and invitation lookups. Keep the full roster private."""
         return _dict_list(await self.api.call("groups", self.api.client.get_groups))
 
     async def groups(self) -> list[GroupSummary]:
@@ -306,6 +311,46 @@ class SpondService:
             raise UnconfirmedWriteError("Message unconfirmed. Check Spond before retrying.")
         return WriteResult(ok=True, operation="message", status="sent")
 
+    async def _team(self, group_id: str) -> dict[str, Any]:
+        teams = [g for g in await self.directory() if g.get("id") == group_id]
+        if len(teams) != 1:
+            raise NotFoundError("Kunne ikke identifisere gruppen i Spond.")
+        return teams[0]
+
+    async def coach(
+        self, group: str, days: int = 7, *, names: bool = False
+    ) -> list[coaching.CoachReport]:
+        mapping = self.family.group(group)
+        rows = await self._events_raw(Window.upcoming(self.clock(), days), mapping.id)
+        if not rows:
+            return []
+        team = await self._team(mapping.id)
+        reports = [
+            coaching.coach_report(
+                self._event_summary(row, None, None, mapping.id),
+                coaching.Invitation.parse(row, team),
+                names,
+            )
+            for row in rows
+        ]
+        return sorted(reports, key=lambda report: _event_sort_key(report.event))
+
+    async def trenas(self, group: str, event_id: str) -> coaching.TrenasFile:
+        mapping = self.family.group(group)
+        # A snapshot is a one-time handoff. Fetch fresh data, not the last list.
+        if not event_id.strip() or event_id in {".", ".."}:
+            raise NotFoundError("Event ID is required.")
+        raw = _dict_value(
+            await self.api.call("event", lambda: self.api.client.get_event(event_id)), "event"
+        )
+        event = self._event_summary(raw, None, None)
+        if event.id != event_id or event.group_id != mapping.id:
+            raise NotFoundError("Arrangementet stemmer ikke med valgt gruppe.")
+        if raw.get("endTimestamp") is not None and event.end is None:
+            raise IncompleteResultsError("Arrangementet har ugyldig sluttid.")
+        team = await self._team(mapping.id)
+        return coaching.trenas_file(event, coaching.Invitation.parse(raw, team), self.clock())
+
     async def family_events(self, days: int = 7) -> list[FamilyEvent]:
         return await self._family_events(Window.upcoming(self.clock(), days))
 
@@ -352,6 +397,41 @@ class SpondService:
         now = self.clock()
         window = Window.upcoming(now, days)
         return overview.conflicts(await self._family_events(window), busy or [], now)
+
+    async def travel(
+        self,
+        days: int = 7,
+        *,
+        minutes: int | None = None,
+        buffer: int | None = None,
+        busy: list[BusyPeriod] | None = None,
+    ) -> list[Trip]:
+        events = await self.family_events(days)
+        return transport.plan(
+            events, self.family.transport, self.clock(), busy or [], minutes, buffer
+        )
+
+    async def calendar(self, days: int = 30, *, tentative: bool = False) -> calendar.CalendarExport:
+        return calendar.calendar_export(await self.family_events(days), self.clock(), tentative)
+
+    async def todoist_suggestions(self) -> list[todoist.Suggestion]:
+        deadlines = await self.deadlines() if self.family.people else []
+        posts: list[PostSummary] = []
+        for group in self.family.groups:
+            posts.extend(await self.posts(group, timedelta(days=7)))
+        return todoist.suggest(deadlines, posts, self.todoist_project)
+
+    async def todoist_create(self, key: str, *, confirm: bool) -> todoist.TaskReceipt:
+        self._require_write(confirm)
+        if not self.todoist_token:
+            raise ConfigurationError("TODOIST_API_TOKEN mangler.")
+        # Never send a cached prompt that has since changed or been answered.
+        self.cache.invalidate("events:", "posts:")
+        items = await self.todoist_suggestions()
+        for item in items:
+            if item.key == key and (not item.due or item.due > self.clock()):
+                return await todoist.create(item, self.todoist_token)
+        raise NotFoundError("Forslaget er endret eller utgått. Hent nye forslag.")
 
     async def _changes(
         self,
@@ -400,6 +480,7 @@ class SpondService:
                 if (item.deadline or item.start) < tomorrow
             ],
             conflicts=overview.conflicts(today, busy or [], now),
+            transport=transport.plan(today, self.family.transport, now, busy or []),
             changes=await self._changes("morning", now, window.stop, events),
             warnings=warnings,
         )

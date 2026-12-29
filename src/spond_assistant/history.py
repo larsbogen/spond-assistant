@@ -115,7 +115,7 @@ def _compare(
 class History:
     def __init__(self, directory: Path | None, account: str, family: FamilyConfig) -> None:
         self.directory = directory
-        self.scope = _digest((account, family.model_dump()))
+        self.scope = _digest((account, family.model_dump(exclude={"transport"})))
 
     def compare(
         self,

@@ -2,7 +2,8 @@
 
 from datetime import datetime
 
-from .models import MorningReport
+from .coaching import CoachReport
+from .models import Deadline, FamilyEvent, MorningReport, Trip
 from .windows import OSLO
 
 _STATUS = {
@@ -57,14 +58,10 @@ def render_morning(report: MorningReport) -> str:
         lines.append(" · ".join(parts))
         if event.description and not event.cancelled:
             lines.append("  " + " ".join(event.description.split())[:240])
+    if report.transport:
+        lines.extend(["", "Transport", *render_trips(report.transport).splitlines()])
     if report.deadlines:
-        lines.extend(["", "Svarfrister"])
-        for item in report.deadlines:
-            due = "Ingen oppgitt frist"
-            if item.deadline:
-                action = "Utløpt" if item.status == "expired" else "Svar innen"
-                due = f"{action} {_time(item.deadline, date=True)}"
-            lines.append(f"{due} · {item.person} · {item.heading}")
+        lines.extend(["", "Svarfrister", *render_deadlines(report.deadlines).splitlines()])
     if report.conflicts:
         lines.extend(["", "Kollisjoner"])
         for clash in report.conflicts:
@@ -91,4 +88,68 @@ def render_morning(report: MorningReport) -> str:
             parts.append(", ".join(_FIELDS.get(field, field) for field in change.fields))
         lines.append(" · ".join(parts))
     lines.extend([*report.changes.warnings, *report.warnings])
+    return _lines(lines)
+
+
+def render_trips(trips: list[Trip]) -> str:
+    rows: list[str] = []
+    for trip in trips:
+        when = (
+            f"Avreise {_time(trip.departure, date=True)}" if trip.departure else "Reisetid mangler"
+        )
+        parts = [when, trip.heading, ", ".join(trip.people)]
+        if trip.location:
+            parts.append(trip.location)
+        parts.append(f"Oppmøte {_time(trip.arrival, date=True)}")
+        if trip.tentative:
+            parts.append("Ikke bekreftet")
+        rows.append(" · ".join(parts))
+        if trip.coordination:
+            rows.append("  Vurder samkjøring eller annen sjåfør · " + ", ".join(trip.coordination))
+    return _lines(rows or ["Ingen turer i perioden."])
+
+
+def render_coach(reports: list[CoachReport]) -> str:
+    rows: list[str] = []
+    for report in reports:
+        event = report.event
+        when = _time(event.start, date=True) if event.start else ""
+        rows.append(f"{when} · {event.heading}" + (" · AVLYST" if event.cancelled else ""))
+        for status, count in report.counts.items():
+            if count or status in {"accepted", "declined", "unanswered"}:
+                names = (report.names or {}).get(status, [])
+                rows.append(
+                    f"  {count} {_STATUS[status]}" + (" · " + ", ".join(names) if names else "")
+                )
+        if report.unresolved:
+            rows.append(f"  {report.unresolved} navn kunne ikke kobles til svar.")
+    return _lines(rows or ["Ingen arrangementer i perioden."])
+
+
+def render_family(events: list[FamilyEvent]) -> str:
+    rows: list[str] = []
+    for event in events:
+        parts = [_time(event.start, date=True) if event.start else "", event.heading]
+        if event.location:
+            parts.append(event.location)
+        if event.cancelled:
+            parts.append("AVLYST")
+        else:
+            parts.extend(f"{p.person} {_STATUS[p.status]}" for p in event.people)
+        rows.append(" · ".join(parts))
+    return _lines(rows or ["Ingen aktiviteter i perioden."])
+
+
+def render_deadlines(items: list[Deadline]) -> str:
+    rows: list[str] = []
+    for item in items:
+        due = "Ingen oppgitt frist"
+        if item.deadline:
+            action = "Utløpt" if item.status == "expired" else "Svar innen"
+            due = f"{action} {_time(item.deadline, date=True)}"
+        rows.append(f"{due} · {item.person} · {item.heading}")
+    return _lines(rows or ["Ingen ubesvarte invitasjoner i perioden."])
+
+
+def _lines(lines: list[str]) -> str:
     return "\n".join("".join(c for c in line if c.isprintable()) for line in lines)

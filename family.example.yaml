@@ -17,3 +17,12 @@ recipients:
   coach-a:
     member_id: "SPOND_RECIPIENT_MEMBER_ID"
     group_id: "SPOND_GROUP_ID"
+
+# Optional local drive-time estimates in minutes. Replace sample places and
+# durations before enabling. With no estimate the departure remains unknown.
+# transport:
+#   default_minutes: 20
+#   buffer_minutes: 10
+#   venues:
+#     "Idrettshallen": 15
+#     "Bane 2": 25

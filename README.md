@@ -5,6 +5,8 @@ A maintainable, privacy-conscious personal integration for [Spond](https://spond
 - a shared async `SpondService` business layer;
 - a Typer CLI (`spond …`) with a local setup wizard and diagnostics;
 - a shared family schedule, RSVP deadlines, conflict checks and a Norwegian morning briefing;
+- departure planning, calendar snapshots, coach reports and reviewed Todoist tasks;
+- optional [Apple Calendar, Raycast and Trenas integrations](integrations/README.md);
 - typed MCP tools over stdio and streamable HTTP;
 - read-only operation by default and two-part write protection;
 - stable member/group IDs in a local YAML mapping;
@@ -45,7 +47,7 @@ uv run spond morning --text
 
 The Norwegian wizard fetches the group directory with read access. Select groups and members by number, give each a local alias, and confirm before saving. Reuse a person alias across teams to link different member IDs. A recipient can also be configured for messaging only. Names appear in your terminal. The new YAML file is created with mode 0600 on POSIX. An existing file is never replaced. Use `setup --output /private/path/family.yaml` and set `SPOND_CONFIG` to switch files.
 
-`doctor` checks the local configuration, permissions, example IDs and whether credentials are present. `--online` also checks the configured IDs against the group directory. Diagnostics use aggregate counts and exit with status 1 for issues. These two commands are CLI-only to keep member selection and configuration off MCP.
+`doctor` checks the local configuration, permissions, example IDs and whether credentials are present. It also reports the number of configured venues and whether the optional Todoist token and calendar executable are present. It never opens Calendar or connects to Todoist. `--online` also checks the configured IDs against the group directory. Diagnostics use aggregate counts and exit with status 1 for issues. These two commands are CLI-only to keep member selection and configuration off MCP.
 
 `uv.lock` is committed. Use `uv sync --frozen --all-extras` in automation.
 
@@ -74,7 +76,7 @@ Real family YAML files are ignored by Git. Never commit them: stable IDs are per
 
 ## Credentials without plaintext files
 
-The application reads only `SPOND_USERNAME` and `SPOND_PASSWORD`; it never reads credentials from family YAML and never logs them. `.env.example` documents settings, but production credentials should be injected into the process.
+Spond login uses `SPOND_USERNAME` and `SPOND_PASSWORD`. Credentials are never read from family YAML or logged. `.env.example` documents settings. Inject production credentials into the process.
 
 ### macOS Keychain
 
@@ -121,11 +123,12 @@ Commands and MCP tools share the same logic. Times are returned with the current
 - `spond deadlines --days 30 [--person child-a]` orders pending responses by deadline, then shows invitations without deadlines and expired deadlines separately. The day range applies to event starts. Cancelled events are excluded. `unanswered` omits expired invitations.
 - `spond conflicts --days 7` finds overlaps starting at the stated meeting time or event start. An unconfirmed activity can produce a tentative overlap. Declined, waiting, unknown and cancelled entries, missing end times, shared copies of one event and touching boundaries create no conflicts.
 - `spond changes` compares the next 30 days of family events and seven days of posts in configured groups. It reports new events, rescheduling, meeting times, changed venues, descriptions, titles, deadlines, explicit cancellations, reinstatements and new or edited wall posts. Disappearance alone does not establish cancellation.
-- `spond morning` combines today's ongoing and upcoming activities starting on the Oslo calendar day, conflicts, unanswered invitations due by tonight (including expired deadlines), today's invitations without deadlines and changes across 30 calendar days. `--text` produces a short Norwegian version. Event descriptions supply practical details such as equipment when included by the organizer.
+- `spond morning` combines today's ongoing and upcoming activities starting on the Oslo calendar day, departures, conflicts, unanswered invitations due by tonight (including expired deadlines), today's invitations without deadlines and changes across 30 calendar days. `--text` produces a short Norwegian version. Event descriptions supply practical details such as equipment when included by the organizer.
+- `spond transport --days 7 --text` subtracts travel and buffer minutes from the earlier of meeting time and start. Set estimates per venue in the [family mapping](family.example.yaml) or use `--minutes 20 --buffer 5`. Missing estimates remain unknown. Overlapping trips to different venues can flag a need for another driver.
 
 ### Calendar and briefing integration
 
-Both `morning` and `conflicts` accept `--busy-file /private/path/busy.json` with a JSON list of timezone-aware intervals. The MCP equivalent is `{"input":{"busy":[...]}}`. Omit headings for privacy. Only overlaps involving Spond are reported. These tools do not log into a calendar or store its intervals.
+`morning`, `transport` and `conflicts` accept `--busy-file /private/path/busy.json` with a JSON list of timezone-aware intervals. The MCP equivalent is `{"input":{"busy":[...]}}`. Omit headings for privacy. Only overlaps involving Spond are reported. These tools do not store calendar intervals. The CLI can also read busy times with `--apple-calendar` on macOS 14+ after [local setup and authorization](integrations/README.md#apple-kalender).
 
 ```json
 [{"start":"2027-01-14T17:30:00+01:00","end":"2027-01-14T18:00:00+01:00"}]
@@ -138,6 +141,20 @@ For a local morning automation, run `SPOND_READ_ONLY=true /absolute/path/to/.ven
 Only `changes` and `morning` maintain local baselines. Each replaces its own file after a successful check, so a manual `changes` call cannot consume the morning comparison. Running `morning --text` counts as a morning check. The first run, a changed account or family configuration, an unreadable JSON structure, or a baseline at least seven days old produces `baseline`. A comparison yields `compared`. Missing storage or failed post retrieval yields `unavailable` with a warning and preserves the prior comparison. Failed event retrieval stops the report.
 
 The two snapshots in `SPOND_STATE_DIR` contain timestamps, cancellation flags and hashes of identifiers, configuration and compared fields. They contain no raw identifiers, names, descriptions, calendar entries, credentials or post text. Treat these files as personal data. They are replaced atomically with mode 0600 on POSIX. Expiry is checked on the next use of each view. Remove `changes.json` and `morning.json` from that directory to reset both. Use a dedicated writable directory per account and persistent storage in containers. Read-only containers can still show the daily agenda with an unavailable history warning.
+
+## Optional integrations
+
+See the [Norwegian setup and usage guide](integrations/README.md) for examples, activation and privacy details. Run from the checkout after `uv sync`. Use `--text` with `family`, `deadlines`, `morning`, `transport` or `coach` for Norwegian summaries.
+
+| Command | Result |
+|---|---|
+| `spond coach --group team-a --days 7` | Invitation counts by response. Add `--names` to include names |
+| `spond trenas EVENT_ID --group team-a --output team.trenas.json` | One invitation for review in Trenas on iPhone |
+| `spond calendar --days 30 --output family.ics` | Calendar snapshot of accepted activities. Add `--tentative` for unanswered invitations |
+| `spond todoist` | Review tasks suggested by pending invitations and recent group posts |
+| `SPOND_READ_ONLY=false spond todoist --create KEY --confirm` | Recheck and create one selected task with the configured token |
+
+The two file exports work in read-only mode. They create a new private file (0600 on POSIX) and refuse existing paths. Keep exports outside the repository. Calendar snapshots do not update automatically. Trenas files contain personal IDs and participant names. Remove the files after use.
 
 ## CLI
 
@@ -171,7 +188,12 @@ SPOND_READ_ONLY=false uv run spond respond EVENT_ID \
 | `deadlines` | Upcoming, missing and expired RSVP deadlines |
 | `conflicts` | Confirmed and possible overlaps with optional calendar busy intervals |
 | `changes` | Event and post changes since the previous successful comparison |
-| `morning` | Daily agenda, conflicts, response deadlines and separate change comparison |
+| `morning` | Daily agenda, departures, conflicts, response deadlines and separate change comparison |
+| `coach` | Group invitation counts and optional names, e.g. `{"input":{"group":"team-a","names":false}}` |
+| `transport` | Departures and coordination, with optional minutes, buffer and busy periods |
+| `calendar` | iCalendar text and counts, with optional days and tentative invitations |
+| `todoist_suggestions` | Read-only preview of tasks and proposal keys |
+| `todoist_create` | Create one reviewed task with `{"input":{"key":"KEY","confirm":true}}` and writes enabled |
 | `groups` | Groups with stable IDs |
 | `events` | Events for a configured person |
 | `unanswered` | Unanswered events for a person |
@@ -180,6 +202,8 @@ SPOND_READ_ONLY=false uv run spond respond EVENT_ID \
 | `posts` | Recent group-wall posts |
 | `respond` | Confirmed RSVP write |
 | `message` | Confirmed direct-message write |
+
+Local file paths, the Trenas export and Apple Calendar access are CLI-only. Treat names, event data, post previews and exported calendar text as private when using an MCP client.
 
 To preserve existing integrations, aliases `list_groups`, `get_upcoming_events`, `get_event_details`, `get_attendance`, `respond_to_event`, `search_events`, and `get_posts` remain available. The legacy RSVP alias now also requires `confirm: true`.
 
@@ -235,7 +259,10 @@ Use TLS at a trusted reverse proxy and send `Authorization: Bearer …`. Do not 
 | `SPOND_PASSWORD` | required | Spond password |
 | `SPOND_CONFIG` | `~/.config/spond-assistant/family.yaml` | Stable-ID YAML path |
 | `SPOND_STATE_DIR` | `~/.local/state/spond-assistant` | Private comparison snapshots |
-| `SPOND_READ_ONLY` | `true` | Blocks all writes |
+| `SPOND_READ_ONLY` | `true` | Blocks Spond and Todoist writes |
+| `TODOIST_API_TOKEN` | empty | Required only to create a Todoist task |
+| `SPOND_TODOIST_PROJECT_ID` | empty | Optional destination project, otherwise Inbox |
+| `SPOND_CALENDAR_HELPER` | active Python environment's `bin/spond-calendar` | Optional executable path for local Apple Calendar reads |
 | `SPOND_TIMEOUT_SECONDS` | `20` | Per-attempt timeout, max 120 |
 | `SPOND_MAX_RETRIES` | `2` | Extra attempts for safe reads, max 5 |
 | `SPOND_RATE_LIMIT_PER_SECOND` | `2` | Process-local outbound limit |

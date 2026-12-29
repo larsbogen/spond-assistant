@@ -1,4 +1,5 @@
 import json
+import sys
 from unittest.mock import AsyncMock
 
 import pytest
@@ -68,6 +69,28 @@ def test_doctor_reports_missing_config_and_credentials_without_network(setup_env
     result = runner.invoke(app, ["doctor", "--online"])
     assert result.exit_code == 1 and len(json.loads(result.stdout)["issues"]) == 2
     assert "fake-private-user" not in result.output and not path.exists()
+    service.directory.assert_not_called()
+
+
+def test_doctor_checks_optional_integrations_without_executing_them(setup_env, monkeypatch):
+    path, service = setup_env
+    path.parent.mkdir()
+    path.write_text("transport:\n  venues:\n    Test: 25\n")
+    helper = path.parent / "bin" / "spond-calendar"
+    helper.parent.mkdir()
+    marker = path.parent / "executed"
+    helper.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    helper.chmod(0o700)
+    monkeypatch.setattr(sys, "prefix", str(path.parent))
+    monkeypatch.delenv("SPOND_CALENDAR_HELPER", raising=False)
+    monkeypatch.setenv("TODOIST_API_TOKEN", "fake-private-token")
+    result = runner.invoke(app, ["doctor"])
+    data = json.loads(result.stdout)
+    assert data["calendar_helper_available"] and data["todoist_token_present"]
+    assert data["travel_venues"] == 1
+    assert not marker.exists() and "fake-private" not in result.output
+    monkeypatch.setenv("SPOND_CALENDAR_HELPER", str(path.parent / "missing"))
+    assert not json.loads(runner.invoke(app, ["doctor"]).stdout)["calendar_helper_available"]
     service.directory.assert_not_called()
 
 

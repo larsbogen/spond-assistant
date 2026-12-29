@@ -126,7 +126,21 @@ class ChangeReport(OutputModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class Trip(OutputModel):
+    event_id: str
+    heading: str
+    people: list[str]
+    location: str | None
+    arrival: LocalTime
+    departure: LocalTime | None
+    travel_minutes: int | None
+    buffer_minutes: int
+    tentative: bool
+    coordination: list[str] = Field(default_factory=list[str])
+
+
 class MorningReport(OutputModel):
+    transport: list[Trip] = Field(default_factory=list[Trip])
     day: date
     timezone: str = "Europe/Oslo"
     today: list[FamilyEvent]

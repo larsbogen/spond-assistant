@@ -23,4 +23,6 @@ def create_service(settings: Settings | None = None) -> SpondService:
         read_only=resolved.read_only,
         state_dir=resolved.state_dir,
         account=resolved.username,
+        todoist_token=resolved.todoist_token,
+        todoist_project=resolved.todoist_project_id,
     )

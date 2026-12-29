@@ -21,6 +21,11 @@ async def test_mcp_exposes_equivalent_and_compatibility_tools() -> None:
         "conflicts",
         "changes",
         "morning",
+        "coach",
+        "transport",
+        "calendar",
+        "todoist_suggestions",
+        "todoist_create",
         "events",
         "unanswered",
         "event",
@@ -41,7 +46,7 @@ async def test_mcp_exposes_equivalent_and_compatibility_tools() -> None:
 @pytest.mark.asyncio
 async def test_mcp_write_schemas_have_confirmation() -> None:
     tools = {tool.name: tool for tool in await mcp_server.mcp.list_tools()}
-    for name in ("respond", "message", "respond_to_event"):
+    for name in ("respond", "message", "respond_to_event", "todoist_create"):
         rendered = str(tools[name].inputSchema)
         assert "confirm" in rendered
 
@@ -135,3 +140,27 @@ async def test_family_morning_over_mcp_session(monkeypatch, service, client, tmp
     client.clientsession.close.assert_awaited_once()
     client.send_message.assert_not_called()
     client.change_response.assert_not_called()
+
+
+async def test_phase_three_via_mcp(monkeypatch, service):
+    monkeypatch.setattr(mcp_server, "_service", service)
+    for command, arguments in [
+        ("coach", {"group": "team-a"}),
+        ("calendar", {"tentative": True}),
+        ("transport", {"minutes": 30, "buffer": 10}),
+        ("todoist_suggestions", None),
+    ]:
+        _, result = await mcp_server.mcp.call_tool(
+            command, {"input": arguments} if arguments else {}
+        )
+        assert result["count"] == 1
+        if command == "coach":
+            assert result["items"][0]["names"] is None
+        if command == "transport":
+            assert result["items"][0]["departure"] is not None
+        if command == "calendar":
+            assert "BEGIN:VCALENDAR" in result["ics"]
+    with pytest.raises(Exception, match="read-only"):
+        await mcp_server.mcp.call_tool(
+            "todoist_create", {"input": {"key": "anything", "confirm": True}}
+        )
