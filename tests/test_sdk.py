@@ -35,7 +35,7 @@ def response(data, status=200):
 
 @pytest.fixture
 async def sdk(monkeypatch):
-    session = MagicMock()
+    session = MagicMock(closed=False, raise_for_status=True)
     monkeypatch.setattr("spond.base.aiohttp.ClientSession", lambda **kwargs: session)
     client = AssistantClient("test", "test")
     client.token = "test"
@@ -133,7 +133,7 @@ async def test_saturated_query_does_not_claim_complete_results(sdk):
 @pytest.mark.parametrize(
     ("status", "exception", "attempts"),
     [
-        (401, AuthenticationError, 1),
+        (401, AuthenticationError, 2),
         (403, PermissionDeniedError, 1),
         (429, RateLimitedError, 3),
         (503, UpstreamError, 3),
@@ -144,6 +144,7 @@ async def test_sdk_http_errors_preserve_status_without_body(
 ):
     service, session = sdk
     session.get.return_value = response({}, status)
+    session.post.return_value = response({"accessToken": {"token": "renewed"}})
     monkeypatch.setattr("asyncio.sleep", AsyncMock())
     with pytest.raises(exception) as error:
         await service.family_events()

@@ -40,6 +40,12 @@ async def test_mcp_exposes_equivalent_and_compatibility_tools() -> None:
         "respond_to_event",
         "search_events",
         "get_posts",
+        "polls",
+        "get_family_digest",
+        "get_updates",
+        "get_post_comments",
+        "get_chats",
+        "get_chat_messages",
     } == names
 
 

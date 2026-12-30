@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from .config import FamilyConfig
 from .models import Change, ChangeReport, FamilyEvent, PostSummary
@@ -28,14 +28,38 @@ class _Record(BaseModel):
     start: AwareDatetime
     cancelled: bool
     fields: dict[str, str]
+    answered: set[str] = Field(default_factory=set[str])
+
+
+class _PostRecord(BaseModel):
+    body: str
+    fields: dict[str, str] = Field(default_factory=dict[str, str])
+
+    @classmethod
+    def from_post(cls, post: PostSummary) -> _PostRecord:
+        fields = {
+            "heading": _digest(post.title),
+            "comments": _digest((post.comment_count, post.comment_digest)),
+        }
+        if post.poll:
+            fields["options"] = _digest(post.poll.options)
+            fields["response_deadline"] = _digest(post.poll.deadline)
+        return cls(body=_digest(post.body), fields=fields)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_body(cls, value: object) -> object:
+        # Old snapshots only had a body digest. Unknown fields acquire a baseline silently.
+        return {"body": value} if isinstance(value, str) else value
 
 
 class _Snapshot(BaseModel):
+    version: int = 1
     scope: str
     at: AwareDatetime
     until: AwareDatetime
     events: dict[str, _Record]
-    posts: dict[str, str]
+    posts: dict[str, _PostRecord]
 
 
 def _record(event: FamilyEvent) -> _Record:
@@ -43,6 +67,12 @@ def _record(event: FamilyEvent) -> _Record:
     return _Record(
         start=event.start,
         cancelled=event.cancelled,
+        # Scope the digest to one event. A reset only needs evidence of a prior answer.
+        answered={
+            _digest((event.id, member.person))
+            for member in event.people
+            if member.status in {"accepted", "declined", "waiting"}
+        },
         fields={
             name: _digest(getattr(event, name))
             for name in (
@@ -55,6 +85,23 @@ def _record(event: FamilyEvent) -> _Record:
             )
         },
     )
+
+
+def _response_resets(event: FamilyEvent, previous: _Record) -> list[Change]:
+    if previous.cancelled or event.cancelled:
+        return []
+    return [
+        Change(
+            id=event.id,
+            heading=event.heading,
+            group_name=event.group_name,
+            kind="response_reset",
+            person=member.person,
+            start=event.start,
+        )
+        for member in event.people
+        if member.status == "unanswered" and _digest((event.id, member.person)) in previous.answered
+    ]
 
 
 def _compare(
@@ -76,6 +123,7 @@ def _compare(
                 continue
             kind = "cancelled" if record.cancelled else "new"
         else:
+            items.extend(_response_resets(event, previous))
             if previous.start != record.start:
                 fields.append("start")
             fields.extend(k for k, v in record.fields.items() if previous.fields.get(k) != v)
@@ -98,14 +146,28 @@ def _compare(
         )
     for post in posts:
         key = _digest((post.group_id, post.id))
-        if old.posts.get(key) == current.posts[key]:
+        prior_post = old.posts.get(key)
+        current_post = current.posts[key]
+        fields = []
+        if prior_post is not None:
+            fields = [k for k, v in prior_post.fields.items() if current_post.fields.get(k) != v]
+            if not fields and prior_post.body == current_post.body:
+                continue
+        elif (
+            old.version == 1
+            and post.kind == "poll"
+            and (post.timestamp is None or post.timestamp <= old.at)
+        ):
+            # The previous version never fetched polls. Only announce genuinely new ones.
             continue
+        heading = post.title or post.body
         items.append(
             Change(
                 id=post.id,
-                heading=post.body[:180],
+                heading=heading if len(heading) <= 180 else heading[:179] + "…",
                 group_name=post.group_name,
-                kind="updated_post" if key in old.posts else "new_post",
+                kind="updated_post" if prior_post is not None else "new_post",
+                fields=fields,
                 start=post.timestamp,
             )
         )
@@ -124,17 +186,20 @@ class History:
         until: datetime,
         events: list[FamilyEvent],
         posts: list[PostSummary],
+        *,
+        post_error: str | None = None,
     ) -> ChangeReport:
         if self.directory is None:
             return ChangeReport(
                 status="unavailable", warnings=["Lokal historikk er ikke satt opp."]
             )
         current = _Snapshot(
+            version=2,
             scope=self.scope,
             at=now,
             until=until,
             events={_digest(e.id): _record(e) for e in events if e.start is not None},
-            posts={_digest((p.group_id, p.id)): _digest(p.body) for p in posts},
+            posts={_digest((p.group_id, p.id)): _PostRecord.from_post(p) for p in posts},
         )
         path = self.directory / f"{view}.json"
         try:
@@ -148,6 +213,15 @@ class History:
                 )
             else:
                 report = ChangeReport(status="baseline")
+            if post_error:
+                # Still report confirmed event changes against the last complete snapshot.
+                # A partial wall must never advance either comparison baseline.
+                return ChangeReport(
+                    status="unavailable",
+                    since=report.since,
+                    items=report.items,
+                    warnings=[post_error, "Grunnlaget for sammenligning ble ikke oppdatert."],
+                )
             self._write(path, current)
             return report
         except OSError:

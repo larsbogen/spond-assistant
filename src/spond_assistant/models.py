@@ -54,13 +54,73 @@ class EventDetail(EventSummary):
     unanswered_count: int = 0
 
 
+class PollSummary(OutputModel):
+    options: list[str]
+    deadline: LocalTime | None
+    status: Literal["pending", "answered", "expired", "unknown", "not_applicable"]
+    pending: list[str] = Field(default_factory=list[str])
+
+
 class PostSummary(OutputModel):
     id: str
     group_id: str
     group_name: str
     timestamp: LocalTime | None = None
+    title: str = ""
     body: str
     comment_count: int = 0
+    comment_digest: str = Field(default="", exclude=True)
+    kind: Literal["plain", "poll"] = "plain"
+    poll: PollSummary | None = None
+
+
+class FeedItem(OutputModel):
+    kind: Literal["notification", "reminder", "chat", "message", "comment", "post", "poll"]
+    id: str
+    group_id: str
+    group_name: str
+    timestamp: LocalTime | None
+    text: str
+    subject: str | None = None
+    event_id: str | None = None
+    post_id: str | None = None
+    parent_id: str | None = None
+    chat_id: str | None = None
+    unread: bool | None = None
+
+
+class FeedResult(OutputModel):
+    items: list[FeedItem]
+    warnings: list[str] = Field(default_factory=list[str])
+
+
+class PostThread(OutputModel):
+    post: PostSummary
+    comments: list[FeedItem]
+
+
+class PostReport(OutputModel):
+    items: list[PostSummary]
+    warnings: list[str] = Field(default_factory=list[str])
+
+
+class ResponseNeeded(OutputModel):
+    kind: Literal["invitation", "poll", "reminder"]
+    id: str
+    group_name: str | None
+    heading: str
+    person: str | None = None
+    deadline: LocalTime | None = None
+    start: LocalTime | None = None
+    status: Literal["pending", "unknown"] = "pending"
+    reminded: bool = False
+
+
+class FamilyDigest(OutputModel):
+    since: LocalTime
+    needs_response: list[ResponseNeeded]
+    items: list[FeedItem]
+    warnings: list[str] = Field(default_factory=list[str])
 
 
 class WriteResult(OutputModel):
@@ -110,8 +170,11 @@ class Conflict(OutputModel):
 
 
 class Change(OutputModel):
-    kind: Literal["new", "changed", "cancelled", "reinstated", "new_post", "updated_post"]
+    kind: Literal[
+        "new", "changed", "cancelled", "reinstated", "new_post", "updated_post", "response_reset"
+    ]
     id: str
+    person: str | None = None
     heading: str
     group_name: str | None = None
     start: LocalTime | None = None
@@ -140,6 +203,7 @@ class Trip(OutputModel):
 
 
 class MorningReport(OutputModel):
+    digest: FamilyDigest
     transport: list[Trip] = Field(default_factory=list[Trip])
     day: date
     timezone: str = "Europe/Oslo"

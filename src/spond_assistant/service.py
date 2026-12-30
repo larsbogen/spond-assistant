@@ -10,7 +10,9 @@ from typing import Any, Literal, cast
 from . import calendar, coaching, overview, todoist, transport
 from .api import SafeSpondAPI, close_client
 from .cache import TTLCache
+from .communications import Communications
 from .config import FamilyConfig
+from .digest import family_digest
 from .errors import (
     ConfigurationError,
     ConfirmationRequiredError,
@@ -31,17 +33,22 @@ from .models import (
     Deadline,
     EventDetail,
     EventSummary,
+    FamilyDigest,
     FamilyEvent,
+    FeedResult,
     GroupSummary,
     MorningReport,
+    PostReport,
     PostSummary,
+    PostThread,
     Trip,
     WriteResult,
 )
-from .windows import OSLO, PAGE_SIZE, Window, fetch_pages
+from .wall import POSTS_TTL as POSTS_TTL
+from .wall import Wall, WallSnapshot
+from .windows import OSLO, PAGE_SIZE, Window, fetch_pages, parse_timestamp
 
 GROUPS_TTL = 60 * 60.0
-POSTS_TTL = 5 * 60.0
 ATTENDANCE_TTL = 2 * 60.0
 EVENTS_TTL = ATTENDANCE_TTL
 
@@ -66,6 +73,8 @@ class SpondService:
         self.family = family
         self.read_only = read_only
         self.cache = cache or TTLCache()
+        self.wall = Wall(api, self.cache, family)
+        self.communications = Communications(api, self.cache, family)
         self.clock = clock
         self.history = History(state_dir, account, family)
         self.todoist_token = todoist_token
@@ -194,41 +203,65 @@ class SpondService:
     async def posts(self, group: str, since: timedelta) -> list[PostSummary]:
         if since <= timedelta(0):
             raise NotFoundError("Since duration must be positive.")
-        mapping = self.family.group(group)
-        cache_key = f"posts:{mapping.id}"
+        gid = self.family.group(group).id
+        now = self.clock()
+        return (await self.wall.read(now, group_id=gid)).recent(now - since)
 
-        async def load() -> list[dict[str, Any]]:
-            result = await self.api.call(
-                "posts",
-                lambda: self.api.client.get_posts(
-                    group_id=mapping.id, max_posts=100, include_comments=True
-                ),
-            )
-            return _dict_list(result)
+    async def recent_posts(self, group: str | None, days: int, limit: int) -> PostReport:
+        gid = self.family.group(group).id if group is not None else None
+        now = self.clock()
+        cutoff = now - timedelta(days=days)
+        wall = await self.wall.read(now, group_id=gid)
+        posts = [t.post for t in wall.threads if t.post.timestamp and t.post.timestamp >= cutoff]
+        warnings = wall.warnings(cutoff)
+        if len(posts) > limit:
+            warnings.append(f"Viser {limit} av {len(posts)} hentede innlegg og avstemninger.")
+        return PostReport(items=posts[:limit], warnings=warnings)
 
-        raw = await self.cache.get_or_load(cache_key, POSTS_TTL, load, list)
-        cutoff = self.clock() - since
-        posts: list[PostSummary] = []
-        for item in raw:
-            timestamp = parse_timestamp(item.get("timestamp"))
-            if timestamp is not None and timestamp < cutoff:
-                continue
-            posts.append(
-                PostSummary(
-                    id=_required_id(item, "post"),
-                    group_id=mapping.id,
-                    group_name=mapping.label,
-                    timestamp=timestamp,
-                    body=str(item.get("body") or "").strip(),
-                    comment_count=len(item.get("comments") or []),
-                )
+    async def polls(self, group: str | None = None) -> PostReport:
+        gid = self.family.group(group).id if group is not None else None
+        now = self.clock()
+        wall = await self.wall.read(now, group_id=gid, polls_only=True)
+        items = [
+            t.post
+            for t in wall.threads
+            if t.post.poll and t.post.poll.status in {"pending", "unknown"}
+        ]
+        items.sort(
+            key=lambda p: (p.poll.deadline if p.poll else None) or datetime.max.replace(tzinfo=UTC)
+        )
+        return PostReport(items=items, warnings=wall.warnings(now, open_polls=True))
+
+    async def post_comments(self, post_id: str) -> PostThread:
+        wall = await self.wall.read(self.clock())
+        threads = [t for t in wall.threads if t.post.id == post_id]
+        if len(threads) != 1:
+            raise NotFoundError(
+                "Fant ikke ett entydig innlegg blant de nyeste innleggene og avstemningene."
             )
-        if len(raw) >= 100 and len(posts) >= 100:
-            raise IncompleteResultsError("Spond post limit reached. Try a shorter duration.")
-        return sorted(
-            posts,
-            key=lambda post: post.timestamp or datetime.min.replace(tzinfo=UTC),
-            reverse=True,
+        return threads[0]
+
+    async def chats(self, group: str | None = None) -> FeedResult:
+        return await self.communications.chats(group)
+
+    async def messages(self, chat_id: str) -> FeedResult:
+        return await self.communications.messages(chat_id)
+
+    async def updates(self, since_hours: int = 24, group: str | None = None) -> FeedResult:
+        return await self.communications.updates(_since(self.clock(), since_hours), group)
+
+    async def digest(self, since_hours: int = 24) -> FamilyDigest:
+        now = self.clock()
+        since = _since(now, since_hours)
+        warning = None
+        try:
+            events = await self._family_events(Window.upcoming(now, 30))
+        except SpondAssistantError as exc:
+            events = []
+            warning = f"Kunne ikke hente invitasjoner. {exc}"
+        wall = await self.wall.read(now, partial=True)
+        return await family_digest(
+            self.communications, wall, events, now, since, event_warning=warning
         )
 
     async def respond(
@@ -416,10 +449,11 @@ class SpondService:
 
     async def todoist_suggestions(self) -> list[todoist.Suggestion]:
         deadlines = await self.deadlines() if self.family.people else []
-        posts: list[PostSummary] = []
-        for group in self.family.groups:
-            posts.extend(await self.posts(group, timedelta(days=7)))
-        return todoist.suggest(deadlines, posts, self.todoist_project)
+        now = self.clock()
+        wall = await self.wall.read(now)
+        recent = wall.recent(now - timedelta(days=7))
+        polls = [t.post for t in wall.threads if t.post.poll]
+        return todoist.suggest(deadlines, recent, self.todoist_project, polls=polls)
 
     async def todoist_create(self, key: str, *, confirm: bool) -> todoist.TaskReceipt:
         self._require_write(confirm)
@@ -433,26 +467,27 @@ class SpondService:
                 return await todoist.create(item, self.todoist_token)
         raise NotFoundError("Forslaget er endret eller utgått. Hent nye forslag.")
 
-    async def _changes(
+    def _changes(
         self,
         view: Literal["morning", "changes"],
         now: datetime,
         until: datetime,
         events: list[FamilyEvent],
+        wall: WallSnapshot,
     ) -> ChangeReport:
-        posts: list[PostSummary] = []
         try:
-            for group in self.family.groups:
-                posts.extend(await self.posts(group, timedelta(days=7)))
-        except SpondAssistantError as exc:
-            # Do not consume the last complete baseline on partial results.
-            return ChangeReport(status="unavailable", warnings=[f"Innlegg utilgjengelige. {exc}"])
+            posts = wall.recent(now - timedelta(days=7))
+        except IncompleteResultsError as exc:
+            return self.history.compare(view, now, until, events, [], post_error=str(exc))
         return self.history.compare(view, now, until, events, posts)
 
     async def changes(self) -> ChangeReport:
         now = self.clock()
         window = Window.upcoming(now, 30)
-        return await self._changes("changes", now, window.stop, await self._family_events(window))
+        events = await self._family_events(window)
+        return self._changes(
+            "changes", now, window.stop, events, await self.wall.read(now, partial=True)
+        )
 
     async def morning(self, busy: list[BusyPeriod] | None = None) -> MorningReport:
         now = self.clock()
@@ -471,7 +506,12 @@ class SpondService:
             warnings.append("Ukjent svarstatus er ikke regnet som bekreftet deltakelse.")
         if any(e.end is None and not e.cancelled for e in today):
             warnings.append("Aktiviteter uten sluttid er utelatt fra kollisjonssjekken.")
+        wall = await self.wall.read(now, partial=True)
+        digest = await family_digest(
+            self.communications, wall, events, now, now - timedelta(hours=24)
+        )
         return MorningReport(
+            digest=digest,
             day=day,
             today=today,
             deadlines=[
@@ -481,7 +521,7 @@ class SpondService:
             ],
             conflicts=overview.conflicts(today, busy or [], now),
             transport=transport.plan(today, self.family.transport, now, busy or []),
-            changes=await self._changes("morning", now, window.stop, events),
+            changes=self._changes("morning", now, window.stop, events, wall),
             warnings=warnings,
         )
 
@@ -581,16 +621,6 @@ class SpondService:
             raise ConfirmationRequiredError("Write blocked: explicit confirmation is required.")
 
 
-def parse_timestamp(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-    except ValueError:
-        return None
-
-
 def _group_id(raw: dict[str, Any]) -> str | None:
     group = _nested_dict(_nested_dict(raw.get("recipients")).get("group"))
     identifier = group.get("id") or raw.get("groupId")
@@ -656,3 +686,9 @@ def _optional_float(value: object) -> float | None:
 
 def _event_sort_key(event: EventSummary) -> datetime:
     return event.start or datetime.max.replace(tzinfo=UTC)
+
+
+def _since(now: datetime, hours: int) -> datetime:
+    if not 1 <= hours <= 336:
+        raise NotFoundError("Velg mellom 1 og 336 timer.")
+    return now - timedelta(hours=hours)

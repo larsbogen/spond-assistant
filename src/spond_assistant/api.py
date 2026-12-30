@@ -9,8 +9,11 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Protocol, TypeVar, cast
+from typing import Any, Literal, Protocol, TypeVar
 
+from spond import AuthenticationError as LoginRejected
+
+from .client import AssistantClient, SpondHTTPError
 from .errors import (
     AuthenticationError,
     PermissionDeniedError,
@@ -18,18 +21,6 @@ from .errors import (
     UpstreamError,
     UpstreamTimeoutError,
 )
-
-
-def _resolve_auth_errors() -> tuple[type[BaseException], ...]:
-    """Treat the SDK's own auth failure as authentication, when it is importable."""
-    try:
-        from spond import AuthenticationError
-    except ImportError:  # pragma: no cover - dependency is installed in production
-        return ()
-    return (AuthenticationError,)
-
-
-_AUTH_ERRORS: tuple[type[BaseException], ...] = _resolve_auth_errors()
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -53,13 +44,13 @@ class SpondClient(Protocol):
 
     def get_event(self, uid: str) -> Awaitable[Any]: ...
 
-    def get_posts(
-        self,
-        *,
-        group_id: str | None = ...,
-        max_posts: int = ...,
-        include_comments: bool = ...,
-    ) -> Awaitable[Any]: ...
+    def get_wall_posts(self, *, kind: Literal["PLAIN", "POLL"], limit: int) -> Awaitable[Any]: ...
+
+    def get_activities(self, *, limit: int) -> Awaitable[Any]: ...
+
+    def get_chats(self, *, limit: int) -> Awaitable[Any]: ...
+
+    def get_chat_messages(self, *, chat_id: str, limit: int) -> Awaitable[Any]: ...
 
     def change_response(self, uid: str, user: str, payload: dict[str, Any]) -> Awaitable[Any]: ...
 
@@ -113,12 +104,20 @@ class SafeSpondAPI:
         retry_safe: bool = True,
     ) -> T:
         attempts = self.max_retries + 1 if retry_safe else 1
+        managed = self.client if isinstance(self.client, AssistantClient) else None
+        can_refresh = retry_safe and managed is not None
         started = time.monotonic()
-        for attempt in range(1, attempts + 1):
+        attempt = 0
+        while attempt < attempts:
+            attempt += 1
             await self.rate_limiter.acquire()
+            generation = None
             try:
-                result = await asyncio.wait_for(function(), timeout=self.timeout)
-                _raise_for_error_result(result)
+                async with asyncio.timeout(self.timeout):
+                    if managed is not None:
+                        generation = await managed.ensure_login()
+                    result = await function()
+                SpondHTTPError.check_result(result)
                 logger.info(
                     "spond_api_call",
                     extra={
@@ -129,28 +128,38 @@ class SafeSpondAPI:
                     },
                 )
                 return result
-            except TimeoutError as exc:
+            except AuthenticationError:
+                self._log_failure(operation, "unauthorized", attempt, started)
+                raise
+            except TimeoutError:
                 if attempt == attempts:
                     self._log_failure(operation, "timeout", attempt, started)
-                    raise UpstreamTimeoutError("Spond request timed out.") from exc
+                    raise UpstreamTimeoutError("Spond request timed out.") from None
                 await self._backoff(attempt)
             except Exception as exc:
                 status = _status_code(exc)
-                if isinstance(exc, _AUTH_ERRORS) or status == 401:
+                if isinstance(exc, LoginRejected) or status == 401:
                     self._log_failure(operation, "unauthorized", attempt, started)
-                    raise AuthenticationError("Spond authentication failed.") from exc
+                    if status == 401 and managed is not None and generation is not None:
+                        managed.invalidate_login(generation)
+                        if can_refresh:
+                            # One renewal per read, separate from the network retry budget.
+                            can_refresh = False
+                            attempts += 1
+                            continue
+                    raise AuthenticationError("Spond authentication failed.") from None
                 if status == 403:
                     self._log_failure(operation, "forbidden", attempt, started)
-                    raise PermissionDeniedError("Spond denied this operation.") from exc
+                    raise PermissionDeniedError("Spond denied this operation.") from None
                 if status == 429:
                     if attempt == attempts:
                         self._log_failure(operation, "rate_limited", attempt, started)
-                        raise RateLimitedError("Spond rate limit reached; retry later.") from exc
+                        raise RateLimitedError("Spond rate limit reached; retry later.") from None
                     await asyncio.sleep(_retry_after(exc, attempt))
                     continue
                 if not _is_transient(exc) or attempt == attempts:
                     self._log_failure(operation, "upstream_error", attempt, started)
-                    raise UpstreamError("Spond request failed safely.") from exc
+                    raise UpstreamError("Spond request failed safely.") from None
                 await self._backoff(attempt)
         raise AssertionError("unreachable")
 
@@ -174,27 +183,6 @@ async def close_client(client: SpondClient) -> None:
     session = getattr(client, "clientsession", None)
     if session is not None and not getattr(session, "closed", False):
         await session.close()
-
-
-class _APIStatusError(Exception):
-    def __init__(self, status: int, retry_after: str | None = None) -> None:
-        self.status = status
-        self.headers = {"Retry-After": retry_after} if retry_after else {}
-
-
-def _raise_for_error_result(result: object) -> None:
-    """Normalize SDK error dictionaries without surfacing response content."""
-    if not isinstance(result, dict):
-        return
-    data = cast(dict[str, Any], result)
-    status = data.get("status") or data.get("statusCode")
-    if not isinstance(status, int) or not 400 <= status <= 599:
-        return
-    retry_after = data.get("retryAfter")
-    raise _APIStatusError(
-        status,
-        str(retry_after) if isinstance(retry_after, (str, int, float)) else None,
-    )
 
 
 def _status_code(exc: Exception) -> int | None:

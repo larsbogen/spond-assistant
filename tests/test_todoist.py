@@ -6,7 +6,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from conftest import MEMBER_ID
+from conftest import GROUP_ID, MEMBER_ID
 from spond_assistant import cli, todoist
 from spond_assistant.errors import (
     ConfigurationError,
@@ -34,10 +34,20 @@ def suggestions(writable_service, client, raw_event):
         {**raw_event, "id": "expired", "rsvpDate": NOW.isoformat()},
         {**raw_event, "id": "off", "cancelled": True},
     ]
-    client.get_posts.return_value = [
-        {"id": "post", "timestamp": NOW.isoformat(), "body": "Dugnad på søndag. Privat melding."},
-        {"id": "hello", "timestamp": NOW.isoformat(), "body": "God helg!"},
-        {"id": "old", "timestamp": (NOW - timedelta(days=8)).isoformat(), "body": "Husk dugnad"},
+    client.wall_pages["PLAIN"] = [
+        {
+            "id": "post",
+            "groupId": GROUP_ID,
+            "timestamp": NOW.isoformat(),
+            "body": "Dugnad på søndag. Privat melding.",
+        },
+        {"id": "hello", "groupId": GROUP_ID, "timestamp": NOW.isoformat(), "body": "God helg!"},
+        {
+            "id": "old",
+            "groupId": GROUP_ID,
+            "timestamp": (NOW - timedelta(days=8)).isoformat(),
+            "body": "Husk dugnad",
+        },
     ]
     return writable_service
 
@@ -73,7 +83,7 @@ async def test_reject_stale_confirmations(suggestions, client, kind, monkeypatch
     if kind == "expired":
         suggestions.clock = lambda: NOW + timedelta(hours=1)
     if kind == "edited":
-        client.get_posts.return_value[0]["body"] = "Dugnad på mandag."
+        client.wall_pages["PLAIN"][0]["body"] = "Dugnad på mandag."
     if kind == "project":
         suggestions.todoist_project = "elsewhere"
     with pytest.raises(NotFoundError):

@@ -58,3 +58,13 @@ async def fetch_pages(
     raise IncompleteResultsError(
         "Spond event limit reached. Results may be incomplete. Narrow the window or group."
     )
+
+
+def parse_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    except ValueError:
+        return None

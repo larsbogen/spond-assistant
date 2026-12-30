@@ -2,6 +2,20 @@
 
 Kjør kommandoene fra prosjektmappen etter `uv sync`. Følg [oppsettet for Spond](../README.md#install-locally-with-uv) og kjør `uv run spond doctor` for å se hvilke deler som er klare. De valgfrie integrasjonene kan brukes hver for seg. Ingen av dem starter en bakgrunnsjobb.
 
+## Svar og beskjeder fra lagene
+
+```bash
+uv run spond morning --text
+uv run spond digest --hours 48 --text
+uv run spond polls --text
+```
+
+**Svar trengs** viser invitasjoner, avstemninger og purringer med nærmeste svarfrist først. Hvis et tidligere svar er nullstilt, står det under **Endringer siden sist** med personens alias. Første kjøring etter oppgradering registrerer tidligere svar for senere sammenligning. Du må selv svare i Spond.
+
+Morgenoversikten viser også innlegg, kommentarer og gruppebeskjeder fra siste døgn. Bruk `digest` for å lese på nytt eller se lenger tilbake uten å endre grunnlaget for neste morgen. Bruk `polls` for å se svaralternativene. En ukjent svarstatus bør sjekkes i Spond.
+
+Bare gruppechatter som kan knyttes til en konfigurert gruppe, tas med. Direktemeldinger utelates. Vis oversikten på en privat skjerm, også i Raycast. Spond kan begrense antall treff. Oversikten varsler ved manglende kilder og avkortede lister. Se [kommandoer og grenser](../README.md#family-digest-polls-and-group-conversations).
+
 ## Avreise og samkjøring
 
 Legg egne anslag i minutter i den private familiefilen. Bruk stedsnavnene fra `uv run spond family --text`. Store og små bokstaver behandles likt.
@@ -68,7 +82,7 @@ Gjør filen tilgjengelig privat i Filer på iPhone. Velg **Hent fra Spond → Ve
 uv run spond todoist
 ```
 
-Forslagene bygger på ubesvarte invitasjoner de neste 30 dagene og innlegg på gruppeveggen de siste sju dagene. Ord som «dugnad», «kioskvakt», «husk» og «ta med» kan gi forslag. Private samtaler leses ikke. En oppgitt svarfrist blir forfallsdato med klokkeslett. Utløpte frister utelates. Datoer i fritekst må vurderes manuelt.
+Forslagene bygger på ubesvarte invitasjoner de neste 30 dagene, åpne avstemninger med bekreftet manglende svar og innlegg på gruppeveggen de siste sju dagene. En eldre avstemning kan fortsatt kreve svar. Det kommer ett forslag per person som mangler svar. Ukjent status, kommentarer og chatmeldinger gir ingen oppgaver. Ord som «dugnad», «kioskvakt», «husk» og «ta med» kan gi forslag. Private samtaler leses ikke. En oppgitt svarfrist blir forfallsdato med klokkeslett. Utløpte frister utelates. Datoer i fritekst må vurderes manuelt.
 
 Se gjennom `content`, `due` og `project_id` før du velger en `key`. Forhåndsvisningen fungerer uten Todoist-token. For å opprette én oppgave må prosessen få `TODOIST_API_TOKEN`. Sett eventuelt `SPOND_TODOIST_PROJECT_ID` før du henter forslagene. Standardmålet er innboksen.
 
@@ -76,7 +90,7 @@ Se gjennom `content`, `due` og `project_id` før du velger en `key`. Forhåndsvi
 SPOND_READ_ONLY=false uv run spond todoist --create KEY --confirm
 ```
 
-Assistenten henter forslagene på nytt og avviser en utdatert nøkkel. [Todoist Sync API](https://developer.todoist.com/api/v1/) mottar oppgavetittel, eventuell frist og prosjektvalg. Tittelen kan inneholde personalias, gruppenavn eller arrangementstittel. Tekstutdrag fra innlegg blir i forhåndsvisningen. Hvert forslag har en stabil kommando-ID. Ved usikkert resultat må du kontrollere Todoist før du prøver igjen. Oppgaven endrer ingen svar i Spond.
+Assistenten henter forslagene på nytt og avviser en utdatert nøkkel. [Todoist Sync API](https://developer.todoist.com/api/v1/) mottar oppgavetittel, eventuell frist og prosjektvalg. Tittelen kan inneholde personalias, gruppenavn eller arrangementstittel. Tekstutdrag fra innlegg og spørsmål fra avstemninger blir i forhåndsvisningen. En avstemning som er besvart, endret eller utløpt siden forhåndsvisningen, må vurderes på nytt. Hvert forslag har en stabil kommando-ID. Ved usikkert resultat må du kontrollere Todoist før du prøver igjen. Oppgaven endrer ingen svar i Spond.
 
 ## Raycast
 

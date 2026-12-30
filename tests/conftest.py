@@ -79,15 +79,22 @@ def client(raw_event: dict[str, object]) -> AsyncMock:
     ]
     mocked.get_events.return_value = [raw_event]
     mocked.get_event.return_value = raw_event
-    mocked.get_posts.return_value = [
-        {
-            "id": "POST_STABLE_001",
-            "groupId": GROUP_ID,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "body": "Private post content",
-            "comments": [],
-        }
-    ]
+    mocked.get_chats.return_value = []
+    mocked.get_chat_messages.return_value = []
+    mocked.get_activities.return_value = []
+    mocked.wall_pages = {
+        "POLL": [],
+        "PLAIN": [
+            {
+                "id": "POST_STABLE_001",
+                "groupId": GROUP_ID,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "body": "Private post content",
+                "comments": [],
+            }
+        ],
+    }
+    mocked.get_wall_posts.side_effect = lambda *, kind, limit: mocked.wall_pages[kind][:limit]
     mocked.change_response.return_value = {
         "acceptedIds": [MEMBER_ID],
         "declinedIds": [],

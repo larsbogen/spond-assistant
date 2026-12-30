@@ -29,8 +29,13 @@ def row(key, hour, **kw):
 def shared(service, family, tmp_path, client):
     data = family.model_dump()
     data["people"]["sibling"] = {"member_id": "other", "group_ids": [GROUP_ID]}
-    client.get_posts.return_value = [
-        {"id": "private-post", "timestamp": NOW.isoformat(), "body": "Private post text"}
+    client.wall_pages["PLAIN"] = [
+        {
+            "id": "private-post",
+            "groupId": GROUP_ID,
+            "timestamp": NOW.isoformat(),
+            "body": "Private post text",
+        }
     ]
     client.get_events.return_value = [row("late", 17), row("early", 16)]
     return SpondService(
@@ -156,8 +161,10 @@ async def test_changes_are_private_persistent_and_morning_is_independent(shared,
         row("late", 17, cancelled=True),
         row("new", 18),
     ]
-    client.get_posts.return_value[0]["body"] = "Updated"
-    client.get_posts.return_value.append({"id": "new", "timestamp": NOW.isoformat(), "body": "New"})
+    client.wall_pages["PLAIN"][0]["body"] = "Updated"
+    client.wall_pages["PLAIN"].append(
+        {"id": "new", "groupId": GROUP_ID, "timestamp": NOW.isoformat(), "body": "New"}
+    )
     other = SpondService(
         shared.api,
         shared.family,
@@ -193,7 +200,7 @@ async def test_partial_failure_preserves_history(shared, client, tmp_path):
     previous = path.read_bytes()
     shared.cache.clear()
     client.get_events.return_value = [row("early", 12)]
-    client.get_posts.side_effect = ValueError("secret details")
+    client.get_wall_posts.side_effect = ValueError("secret details")
     report = await shared.morning()
     assert report.today and report.changes.status == "unavailable"
     assert "secret details" not in str(report)

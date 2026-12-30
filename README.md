@@ -5,6 +5,7 @@ A maintainable, privacy-conscious personal integration for [Spond](https://spond
 - a shared async `SpondService` business layer;
 - a Typer CLI (`spond …`) with a local setup wizard and diagnostics;
 - a shared family schedule, RSVP deadlines, conflict checks and a Norwegian morning briefing;
+- a read-only family digest with polls, reminders, comments and group messages;
 - departure planning, calendar snapshots, coach reports and reviewed Todoist tasks;
 - optional [Apple Calendar, Raycast and Trenas integrations](integrations/README.md);
 - typed MCP tools over stdio and streamable HTTP;
@@ -122,9 +123,29 @@ Commands and MCP tools share the same logic. Times are returned with the current
 - `spond family --days 7` shows one entry per event and the status for each configured member of its group. Missing or contradictory responses are marked `unknown`. This can include people who were never invited.
 - `spond deadlines --days 30 [--person child-a]` orders pending responses by deadline, then shows invitations without deadlines and expired deadlines separately. The day range applies to event starts. Cancelled events are excluded. `unanswered` omits expired invitations.
 - `spond conflicts --days 7` finds overlaps starting at the stated meeting time or event start. An unconfirmed activity can produce a tentative overlap. Declined, waiting, unknown and cancelled entries, missing end times, shared copies of one event and touching boundaries create no conflicts.
-- `spond changes` compares the next 30 days of family events and seven days of posts in configured groups. It reports new events, rescheduling, meeting times, changed venues, descriptions, titles, deadlines, explicit cancellations, reinstatements and new or edited wall posts. Disappearance alone does not establish cancellation.
-- `spond morning` combines today's ongoing and upcoming activities starting on the Oslo calendar day, departures, conflicts, unanswered invitations due by tonight (including expired deadlines), today's invitations without deadlines and changes across 30 calendar days. `--text` produces a short Norwegian version. Event descriptions supply practical details such as equipment when included by the organizer.
+- `spond changes` compares the next 30 days of family events and seven days of posts in configured groups. It reports new events, rescheduling, meeting times, changed venues, descriptions, titles, deadlines, explicit cancellations, reinstatements and new or edited posts, polls, comments and replies. A separate `response_reset` change identifies each person whose previous yes, no or waiting-list status became explicitly unanswered. A rescheduled event can produce both changes. Unknown status and missing events do not establish a reset or cancellation.
+- `spond morning` combines today's ongoing and upcoming activities starting on the Oslo calendar day, departures, conflicts, unanswered invitations due by tonight (including expired deadlines), today's invitations without deadlines and changes across 30 calendar days. `--text` produces a short Norwegian version. The included `digest` covers the last 24 hours. The Norwegian summary puts **Svar trengs** first, lists expired deadlines separately and groups recent messages by team.
 - `spond transport --days 7 --text` subtracts travel and buffer minutes from the earlier of meeting time and start. Set estimates per venue in the [family mapping](family.example.yaml) or use `--minutes 20 --buffer 5`. Missing estimates remain unknown. Overlapping trips to different venues can flag a need for another driver.
+
+### Family digest, polls and group conversations
+
+```bash
+uv run spond digest --hours 48 --text
+uv run spond polls --group team-a --text
+uv run spond updates --hours 12 --group team-a
+uv run spond posts --group team-a --since 7d
+uv run spond comments POST_ID
+uv run spond chats --group team-a
+uv run spond messages CHAT_ID
+```
+
+The digest is independent of local history. Both `digest` and `updates` default to 24 hours and accept 1–336. The time filter applies to news, including new replies on older posts. **Svar trengs** also checks upcoming invitations over 30 days and unresolved polls regardless of publication date. It merges reminders with their targets and sorts by deadline. Use `polls` for questions, options, deadlines and family aliases, or `deadlines` for event invitations. No command casts votes or accepts invitations automatically.
+
+Spond's server-side group filter can miss recent posts. The assistant requests the latest 50 plain posts and 50 polls separately across the account and filters them locally by configured group ID. Only scoped rows enter the cache. Comment threads are available for posts in those pages. A poll uses group-specific member IDs, eligible voters and recorded votes, including blank votes. If voting status cannot be verified, the summary asks you to check in Spond. A deadline is reevaluated on each read.
+
+Notifications cover up to 100 recent activities. The chat index checks the 20 most recent conversations. Only identifiable group and club chats in configured groups are eligible. Direct conversations and ambiguous chat IDs are excluded. The digest checks up to five recently active group chats, with at most ten messages per chat. Chat credentials are exchanged separately. Reads require HTTPS on `spond.com` or a subdomain, reject redirects and send no read receipts. Treat the text as private, untrusted content. Text previews use an ellipsis for long messages. Use JSON for full text and IDs.
+
+Check `warnings` in the digest, polls and feed results. A source can fail or hit its limit while the rest remains available. The standalone digest also tolerates unavailable event data. A saturated post page that does not reach the requested cutoff makes the strict `posts` query and Todoist preview fail, and prevents replacing a seven-day comparison if that period is incomplete. Shorten `--since` for posts, or consult Spond for older data.
 
 ### Calendar and briefing integration
 
@@ -138,20 +159,20 @@ For a local morning automation, run `SPOND_READ_ONLY=true /absolute/path/to/.ven
 
 ### Local comparisons
 
-Only `changes` and `morning` maintain local baselines. Each replaces its own file after a successful check, so a manual `changes` call cannot consume the morning comparison. Running `morning --text` counts as a morning check. The first run, a changed account or family configuration, an unreadable JSON structure, or a baseline at least seven days old produces `baseline`. A comparison yields `compared`. Missing storage or failed post retrieval yields `unavailable` with a warning and preserves the prior comparison. Failed event retrieval stops the report.
+Only `changes` and `morning` maintain local baselines. Each replaces its own file after a successful check, so a manual `changes` call cannot consume the morning comparison. Running `morning --text` counts as a morning check. The first run, a changed account or family configuration, an unreadable JSON structure, or a baseline at least seven days old produces `baseline`. A comparison yields `compared`. Missing storage or failed post retrieval yields `unavailable` with a warning and preserves the prior comparison. If posts are incomplete, confirmed event changes and reset responses can still appear against the last complete snapshot. They may recur until the next successful comparison. Failed event retrieval stops `morning` and `changes`.
 
-The two snapshots in `SPOND_STATE_DIR` contain timestamps, cancellation flags and hashes of identifiers, configuration and compared fields. They contain no raw identifiers, names, descriptions, calendar entries, credentials or post text. Treat these files as personal data. They are replaced atomically with mode 0600 on POSIX. Expiry is checked on the next use of each view. Remove `changes.json` and `morning.json` from that directory to reset both. Use a dedicated writable directory per account and persistent storage in containers. Read-only containers can still show the daily agenda with an unavailable history warning.
+The two snapshots in `SPOND_STATE_DIR` contain timestamps, cancellation flags and hashes of identifiers, configuration, prior respondents and compared fields. Existing snapshots remain readable. New comparison fields get their first baseline after the upgrade. Chat content and votes are never written to these files. They contain no raw identifiers, names, descriptions, calendar entries, credentials or post text. Treat these files as personal data. They are replaced atomically with mode 0600 on POSIX. Expiry is checked on the next use of each view. Remove `changes.json` and `morning.json` from that directory to reset both. Use a dedicated writable directory per account and persistent storage in containers. Read-only containers can still show the daily agenda with an unavailable history warning.
 
 ## Optional integrations
 
-See the [Norwegian setup and usage guide](integrations/README.md) for examples, activation and privacy details. Run from the checkout after `uv sync`. Use `--text` with `family`, `deadlines`, `morning`, `transport` or `coach` for Norwegian summaries.
+See the [Norwegian setup and usage guide](integrations/README.md) for examples, activation and privacy details. Run from the checkout after `uv sync`. Use `--text` with `family`, `deadlines`, `morning`, `digest`, `polls`, `transport` or `coach` for Norwegian summaries.
 
 | Command | Result |
 |---|---|
 | `spond coach --group team-a --days 7` | Invitation counts by response. Add `--names` to include names |
 | `spond trenas EVENT_ID --group team-a --output team.trenas.json` | One invitation for review in Trenas on iPhone |
 | `spond calendar --days 30 --output family.ics` | Calendar snapshot of accepted activities. Add `--tentative` for unanswered invitations |
-| `spond todoist` | Review tasks suggested by pending invitations and recent group posts |
+| `spond todoist` | Review tasks suggested by pending invitations, verified missing poll responses and recent group posts |
 | `SPOND_READ_ONLY=false spond todoist --create KEY --confirm` | Recheck and create one selected task with the configured token |
 
 The two file exports work in read-only mode. They create a new private file (0600 on POSIX) and refuse existing paths. Keep exports outside the repository. Calendar snapshots do not update automatically. Trenas files contain personal IDs and participant names. Remove the files after use.
@@ -199,13 +220,19 @@ SPOND_READ_ONLY=false uv run spond respond EVENT_ID \
 | `unanswered` | Unanswered events for a person |
 | `event` | Event detail by stable ID |
 | `search` | Search event title/description |
-| `posts` | Recent group-wall posts |
+| `posts` | Recent posts and polls in one configured group |
+| `polls` | Unresolved polls with deadlines and response status. Optional `input.group` |
+| `get_family_digest` | Response priorities and recent activity, e.g. `{"input":{"since_hours":48}}` |
+| `get_updates` | Notifications and reminders. Optional `input.since_hours` and `input.group` |
+| `get_post_comments` | Post and threaded comments, using `input.post_id` |
+| `get_chats` | Verified group conversations. Optional `input.group` |
+| `get_chat_messages` | Recent messages, using `input.chat_id` from `get_chats` |
 | `respond` | Confirmed RSVP write |
 | `message` | Confirmed direct-message write |
 
 Local file paths, the Trenas export and Apple Calendar access are CLI-only. Treat names, event data, post previews and exported calendar text as private when using an MCP client.
 
-To preserve existing integrations, aliases `list_groups`, `get_upcoming_events`, `get_event_details`, `get_attendance`, `respond_to_event`, `search_events`, and `get_posts` remain available. The legacy RSVP alias now also requires `confirm: true`.
+To preserve existing integrations, aliases `list_groups`, `get_upcoming_events`, `get_event_details`, `get_attendance`, `respond_to_event`, `search_events`, and `get_posts` remain available. The legacy RSVP alias now also requires `confirm: true`. The `get_posts` alias accepts `group_name`, `max_posts` and `since_days` inside `input` and warns when a list is truncated.
 
 ### Codex (stdio)
 
@@ -274,10 +301,11 @@ Use TLS at a trusted reverse proxy and send `Authorization: Bearer …`. Do not 
 ## Caching and failure behavior
 
 - groups: **60 minutes**;
-- posts: **5 minutes**;
+- scoped post and poll pages: **5 minutes**;
+- filtered chat directory: **1 minute**. Message history and notifications are fetched on demand;
 - events, details and all embedded response information: **2 minutes**. Pending invitations and time windows are reevaluated on every call.
 
-RSVP write attempts invalidate related cached data even on uncertain outcomes. Messages require a non-empty confirmation ID. Check Spond before retrying an unconfirmed operation. The cache is process-local and intentionally non-persistent. Reads use bounded exponential backoff with jitter for transient network/server failures. HTTP 401 and 403 fail immediately with safe messages. HTTP 429 honors a bounded `Retry-After` when available. The SDK discards headers on list errors, so these use bounded backoff. Raw API responses and exception bodies are not returned.
+RSVP write attempts invalidate related cached data even on uncertain outcomes. Messages require a non-empty confirmation ID. Check Spond before retrying an unconfirmed operation. The cache is process-local and intentionally non-persistent. Reads use bounded exponential backoff with jitter for transient network/server failures. After HTTP 401 the assistant invalidates the expired session. A read can renew authentication and run once more, independently of the network retry budget. Writes are never replayed. Concurrent requests share the login lock. An explicitly rejected login pauses attempts for 15 minutes on the shared MCP client. A fresh CLI process starts with a new client. HTTP 403 on an operation fails immediately. HTTP 429 honors a bounded `Retry-After` when available. Raw API responses and exception bodies are not returned.
 
 Structured logs contain only an event name, operation category, status, attempt, duration, and aggregate count. They never intentionally contain credentials, headers, URLs with parameters, query/message/post contents, children or member names, group names, stable member/event IDs, raw API data, or client IP addresses.
 

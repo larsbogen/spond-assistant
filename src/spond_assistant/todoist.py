@@ -24,7 +24,7 @@ _ACTION = re.compile(
 
 class Suggestion(OutputModel):
     key: str
-    source: Literal["rsvp", "post"]
+    source: Literal["rsvp", "post", "poll"]
     content: str
     due: LocalTime | None
     project_id: str | None
@@ -49,6 +49,8 @@ def suggest(
     deadlines: list[Deadline],
     posts: list[PostSummary],
     project: str | None,
+    *,
+    polls: list[PostSummary],
 ) -> list[Suggestion]:
     result: list[Suggestion] = []
     for item in deadlines:
@@ -68,20 +70,55 @@ def suggest(
                 project_id=project,
             )
         )
+    for post in polls:
+        poll = post.poll
+        if not poll or poll.status != "pending":
+            continue
+        posted = (
+            post.timestamp.astimezone(OSLO).strftime("%d.%m. kl. %H.%M") if post.timestamp else ""
+        )
+        for alias in poll.pending:
+            title = " ".join(
+                f"Svar på avstemning i Spond · {alias} · {post.group_name} · {posted}".split()
+            )[:300]
+            result.append(
+                Suggestion(
+                    key=_key(
+                        "poll",
+                        project,
+                        post.group_id,
+                        post.id,
+                        alias,
+                        title,
+                        post.title,
+                        post.body,
+                        poll.options,
+                        poll.deadline,
+                    ),
+                    source="poll",
+                    content=title,
+                    preview=" ".join(f"{post.title} {post.body}".split())[:240],
+                    due=poll.deadline,
+                    project_id=project,
+                )
+            )
     for post in sorted(
         posts, key=lambda p: p.timestamp or datetime.min.replace(tzinfo=UTC), reverse=True
     ):
-        if not post.timestamp or not _ACTION.search(post.body):
+        text = " ".join(f"{post.title} {post.body}".split())
+        if post.poll or not post.timestamp or not _ACTION.search(text):
             continue
-        action = "Følg opp dugnad" if "dugnad" in post.body.casefold() else "Følg opp beskjed"
+        action = "Følg opp dugnad" if "dugnad" in text.casefold() else "Følg opp beskjed"
         posted = post.timestamp.astimezone(OSLO).strftime("%d.%m. kl. %H.%M")
         title = f"{action} i Spond · {' '.join(post.group_name.split())} · innlegg {posted}"[:300]
+        # Preserve command UUIDs for unchanged posts that have no title.
+        content = (post.title, post.body) if post.title else (post.body,)
         result.append(
             Suggestion(
-                key=_key("post", project, post.group_id, post.id, title, post.body),
+                key=_key("post", project, post.group_id, post.id, title, *content),
                 source="post",
                 content=title,
-                preview=" ".join(post.body.split())[:240],
+                preview=text[:240],
                 due=None,
                 project_id=project,
             )

@@ -13,7 +13,15 @@ from typing import Annotated, TypeVar
 import typer
 from pydantic import BaseModel, TypeAdapter
 
-from .briefing import render_coach, render_deadlines, render_family, render_morning, render_trips
+from .briefing import (
+    render_coach,
+    render_deadlines,
+    render_digest,
+    render_family,
+    render_morning,
+    render_polls,
+    render_trips,
+)
 from .calendar import CalendarExport, apple_busy
 from .coaching import TrenasFile
 from .config import load_settings
@@ -327,6 +335,46 @@ def posts(
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--since") from None
     _run(lambda service: service.posts(group, duration))
+
+
+Hours = Annotated[int, typer.Option("--hours", min=1, max=336)]
+OptionalGroup = Annotated[str | None, typer.Option("--group", help="Configured group alias or ID.")]
+
+
+@app.command("digest")
+def digest(hours: Hours = 24, text: TextOption = False) -> None:
+    """What needs a response and what's new, without updating local history."""
+    _view(lambda service: service.digest(hours), render_digest, text)
+
+
+@app.command("polls")
+def polls(group: OptionalGroup = None, text: TextOption = False) -> None:
+    """List unresolved polls with deadlines and missing or uncertain responses."""
+    _view(lambda service: service.polls(group), render_polls, text)
+
+
+@app.command("comments")
+def comments(post_id: str) -> None:
+    """Read one recent group post, its comments and replies."""
+    _run(lambda service: service.post_comments(post_id))
+
+
+@app.command("updates")
+def updates(hours: Hours = 24, group: OptionalGroup = None) -> None:
+    """Show recent notifications and reminders in configured groups."""
+    _run(lambda service: service.updates(hours, group))
+
+
+@app.command("chats")
+def chats(group: OptionalGroup = None) -> None:
+    """List verified group conversations only."""
+    _run(lambda service: service.chats(group))
+
+
+@app.command("messages")
+def messages(chat_id: str) -> None:
+    """Read recent messages from a verified group conversation."""
+    _run(lambda service: service.messages(chat_id))
 
 
 @app.command("respond")

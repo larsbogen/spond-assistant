@@ -62,7 +62,10 @@ async def test_posts_use_stable_group_id(service, client: AsyncMock) -> None:
     posts = await service.posts("team-a", timedelta(days=1))
     assert posts[0].group_id == GROUP_ID
     assert posts[0].body == "Private post content"
-    assert client.get_posts.await_args.kwargs["group_id"] == GROUP_ID
+    assert [c.kwargs for c in client.get_wall_posts.await_args_list] == [
+        {"kind": "PLAIN", "limit": 50},
+        {"kind": "POLL", "limit": 50},
+    ]
 
 
 @pytest.mark.asyncio
