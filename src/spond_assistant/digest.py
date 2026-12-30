@@ -137,6 +137,7 @@ async def family_digest(
                     group_id=post.group_id,
                     group_name=post.group_name,
                     timestamp=post.timestamp,
+                    attachments=post.attachments,
                     text=" · ".join(filter(None, parts)),
                 )
             )

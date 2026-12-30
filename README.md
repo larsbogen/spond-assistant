@@ -6,6 +6,7 @@ A maintainable, privacy-conscious personal integration for [Spond](https://spond
 - a Typer CLI (`spond …`) with a local setup wizard and diagnostics;
 - a shared family schedule, RSVP deadlines, conflict checks and a Norwegian morning briefing;
 - a read-only family digest with polls, reminders, comments and group messages;
+- on-demand attachment links and local PDF text extraction;
 - departure planning, calendar snapshots, coach reports and reviewed Todoist tasks;
 - optional [Apple Calendar, Raycast and Trenas integrations](integrations/README.md);
 - typed MCP tools over stdio and streamable HTTP;
@@ -48,7 +49,7 @@ uv run spond morning --text
 
 The Norwegian wizard fetches the group directory with read access. Select groups and members by number, give each a local alias, and confirm before saving. Reuse a person alias across teams to link different member IDs. A recipient can also be configured for messaging only. Names appear in your terminal. The new YAML file is created with mode 0600 on POSIX. An existing file is never replaced. Use `setup --output /private/path/family.yaml` and set `SPOND_CONFIG` to switch files.
 
-`doctor` checks the local configuration, permissions, example IDs and whether credentials are present. It also reports the number of configured venues and whether the optional Todoist token and calendar executable are present. It never opens Calendar or connects to Todoist. `--online` also checks the configured IDs against the group directory. Diagnostics use aggregate counts and exit with status 1 for issues. These two commands are CLI-only to keep member selection and configuration off MCP.
+`doctor` checks the local configuration, permissions, example IDs and whether credentials are present. It also reports the number of configured venues and whether the optional Todoist token, calendar helper and PDF reader are present. It never opens Calendar or connects to Todoist. `--online` also checks the configured IDs against the group directory. Diagnostics use aggregate counts and exit with status 1 for issues. These two commands are CLI-only to keep member selection and configuration off MCP.
 
 `uv.lock` is committed. Use `uv sync --frozen --all-extras` in automation.
 
@@ -147,6 +148,22 @@ Notifications cover up to 100 recent activities. The chat index checks the 20 mo
 
 Check `warnings` in the digest, polls and feed results. A source can fail or hit its limit while the rest remains available. The standalone digest also tolerates unavailable event data. A saturated post page that does not reach the requested cutoff makes the strict `posts` query and Todoist preview fail, and prevents replacing a seven-day comparison if that period is incomplete. Shorten `--since` for posts, or consult Spond for older data.
 
+### Reading attachments
+
+`digest --text` and `morning --text` show filenames. For an ID, use the JSON output of `digest`, `posts`, `polls`, `comments` or `messages`. Copy the desired entry's `attachments[].id` in place of `ATTACHMENT_ID`.
+
+```bash
+uv run spond digest --hours 48
+uv run spond attachment ATTACHMENT_ID --text
+uv run spond attachment ATTACHMENT_ID --page 2 --text
+```
+
+Only an explicit attachment request fetches PDF content. The assistant refreshes the source and checks that the same file is still in a configured group. The recent post and chat limits above apply. File order and refreshed URL signatures do not change the ID. A removed file or an older message that has left the available window can no longer be read this way. Changes to file references on posts and comments appear in `changes` and `morning` after the first baseline.
+
+PDF reading requires Poppler's `pdftotext` on the machine running the assistant. Install with `brew install poppler` on macOS or the `poppler-utils` package on Debian. The Dockerfile includes it. Check `pdf_reader_available` with `spond doctor`. The reader uses pipes and runs locally for up to 10 seconds. No PDF or extracted text is saved by the assistant or sent to a conversion service. Results contain up to 15,000 characters. Check `truncated` and `warnings` and request a specific page starting at 1 when needed. Image-only scans require OCR, which is outside this reader.
+
+The command accepts only IDs. It downloads PDFs up to 20 MiB from `https://spond.com/storage/` without session credentials, cookies or a proxy. Up to three redirects must pass the same checks within a single download timeout. Other file types, including photos and videos, return a link only when the address is short and has no query string. Treat links and document text as private, untrusted data. An MCP client can retain returned content in its conversation history.
+
 ### Calendar and briefing integration
 
 `morning`, `transport` and `conflicts` accept `--busy-file /private/path/busy.json` with a JSON list of timezone-aware intervals. The MCP equivalent is `{"input":{"busy":[...]}}`. Omit headings for privacy. Only overlaps involving Spond are reported. These tools do not store calendar intervals. The CLI can also read busy times with `--apple-calendar` on macOS 14+ after [local setup and authorization](integrations/README.md#apple-kalender).
@@ -227,6 +244,7 @@ SPOND_READ_ONLY=false uv run spond respond EVENT_ID \
 | `get_post_comments` | Post and threaded comments, using `input.post_id` |
 | `get_chats` | Verified group conversations. Optional `input.group` |
 | `get_chat_messages` | Recent messages, using `input.chat_id` from `get_chats` |
+| `get_attachment` | [Read a PDF or get a file link](#reading-attachments) with `{"input":{"id":"ATTACHMENT_ID","page":2}}`. Omit `page` to read from the beginning. |
 | `respond` | Confirmed RSVP write |
 | `message` | Confirmed direct-message write |
 
@@ -322,7 +340,7 @@ uv run spond --help
 uv build
 ```
 
-Tests use `AsyncMock` fixtures and exercise the installed Spond client with a simulated HTTP session. The suite blocks DNS and socket connections. They must never contact Spond.
+Tests use `AsyncMock` fixtures and exercise the installed Spond client with a simulated HTTP session. The suite blocks DNS and socket connections. Poppler integration tests use a generated two-page PDF and skip when the executable is unavailable.
 
 ## Assumptions and remaining risk
 

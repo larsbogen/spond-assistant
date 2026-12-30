@@ -40,6 +40,9 @@ class _PostRecord(BaseModel):
         fields = {
             "heading": _digest(post.title),
             "comments": _digest((post.comment_count, post.comment_digest)),
+            "attachments": _digest(
+                (sorted(a.id for a in post.attachments), post.comment_attachment_ids)
+            ),
         }
         if post.poll:
             fields["options"] = _digest(post.poll.options)

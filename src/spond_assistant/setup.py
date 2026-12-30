@@ -21,6 +21,7 @@ from .config import (
 )
 from .errors import ConfigurationError, SpondAssistantError
 from .factory import create_service
+from .pdf_reader import find_pdftotext
 
 
 def config_path() -> Path:
@@ -143,6 +144,7 @@ class Diagnosis(BaseModel):
     credentials_present: bool
     todoist_token_present: bool
     calendar_helper_available: bool
+    pdf_reader_available: bool
     travel_venues: int = 0
     read_only: bool | None = None
     groups: int = 0
@@ -158,6 +160,7 @@ async def diagnose(online: bool) -> Diagnosis:
         credentials_present=credentials,
         todoist_token_present=bool(os.getenv("TODOIST_API_TOKEN", "").strip()),
         calendar_helper_available=helper.is_file() and os.access(helper, os.X_OK),
+        pdf_reader_available=find_pdftotext() is not None,
         issues=[],
     )
     if not credentials:

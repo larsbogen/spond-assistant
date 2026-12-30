@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any, Literal, cast
 
 from . import calendar, coaching, overview, todoist, transport
 from .api import SafeSpondAPI, close_client
+from .attachments import chat_key, read_attachment, validate_reference
 from .cache import TTLCache
 from .communications import Communications
 from .config import FamilyConfig
@@ -26,6 +28,7 @@ from .errors import (
 )
 from .history import History
 from .models import (
+    AttachmentResult,
     AttendanceSummary,
     BusyPeriod,
     ChangeReport,
@@ -75,6 +78,7 @@ class SpondService:
         self.cache = cache or TTLCache()
         self.wall = Wall(api, self.cache, family)
         self.communications = Communications(api, self.cache, family)
+        self._attachment_lock = asyncio.Lock()
         self.clock = clock
         self.history = History(state_dir, account, family)
         self.todoist_token = todoist_token
@@ -246,6 +250,31 @@ class SpondService:
 
     async def messages(self, chat_id: str) -> FeedResult:
         return await self.communications.messages(chat_id)
+
+    async def attachment(self, identifier: str, *, page: int | None = None) -> AttachmentResult:
+        """Recheck membership and locate the same file in a fresh, scoped listing."""
+        key = validate_reference(identifier, page)
+        async with self._attachment_lock:
+            if key:
+                self.cache.invalidate("chats")
+                chats = [c for c in (await self.chats()).items if chat_key(c.group_id, c.id) == key]
+                if len(chats) != 1:
+                    raise NotFoundError("Fant ikke vedleggets gruppechat i Spond.")
+                messages = await self.messages(chats[0].id)
+                files = [a for message in messages.items for a in message.attachments]
+            else:
+                self.cache.invalidate("posts:")
+                wall = await self.wall.read(self.clock(), partial=True)
+                if identifier.startswith("post:"):
+                    files = [a for t in wall.threads for a in t.post.attachments]
+                else:
+                    files = [a for t in wall.threads for c in t.comments for a in c.attachments]
+                if wall.failures and not any(a.id == identifier for a in files):
+                    raise IncompleteResultsError(" ".join(wall.failures))
+            matches = [a for a in files if a.id == identifier]
+            if len(matches) != 1:
+                raise NotFoundError("Fant ikke vedlegget i de nyeste innleggene eller meldingene.")
+            return await read_attachment(self.api, matches[0], page)
 
     async def updates(self, since_hours: int = 24, group: str | None = None) -> FeedResult:
         return await self.communications.updates(_since(self.clock(), since_hours), group)

@@ -38,5 +38,5 @@ def configure_logging(level: str = "INFO") -> None:
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(level.upper())
-    for noisy in ("aiohttp", "httpx", "mcp", "uvicorn.access"):
+    for noisy in ("aiohttp", "httpcore", "httpx", "mcp", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

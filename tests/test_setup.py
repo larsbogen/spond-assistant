@@ -84,13 +84,17 @@ def test_doctor_checks_optional_integrations_without_executing_them(setup_env, m
     monkeypatch.setattr(sys, "prefix", str(path.parent))
     monkeypatch.delenv("SPOND_CALENDAR_HELPER", raising=False)
     monkeypatch.setenv("TODOIST_API_TOKEN", "fake-private-token")
+    monkeypatch.setattr("spond_assistant.setup.find_pdftotext", lambda: str(helper))
     result = runner.invoke(app, ["doctor"])
     data = json.loads(result.stdout)
     assert data["calendar_helper_available"] and data["todoist_token_present"]
+    assert data["pdf_reader_available"]
     assert data["travel_venues"] == 1
     assert not marker.exists() and "fake-private" not in result.output
     monkeypatch.setenv("SPOND_CALENDAR_HELPER", str(path.parent / "missing"))
-    assert not json.loads(runner.invoke(app, ["doctor"]).stdout)["calendar_helper_available"]
+    monkeypatch.setattr("spond_assistant.setup.find_pdftotext", lambda: None)
+    missing = json.loads(runner.invoke(app, ["doctor"]).stdout)
+    assert not missing["calendar_helper_available"] and not missing["pdf_reader_available"]
     service.directory.assert_not_called()
 
 

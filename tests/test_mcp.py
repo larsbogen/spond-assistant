@@ -46,6 +46,7 @@ async def test_mcp_exposes_equivalent_and_compatibility_tools() -> None:
         "get_post_comments",
         "get_chats",
         "get_chat_messages",
+        "get_attachment",
     } == names
 
 

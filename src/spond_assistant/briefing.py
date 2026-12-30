@@ -3,7 +3,16 @@
 from datetime import datetime
 
 from .coaching import CoachReport
-from .models import Deadline, FamilyDigest, FamilyEvent, FeedItem, MorningReport, PostReport, Trip
+from .models import (
+    AttachmentResult,
+    Deadline,
+    FamilyDigest,
+    FamilyEvent,
+    FeedItem,
+    MorningReport,
+    PostReport,
+    Trip,
+)
 from .windows import OSLO
 
 _STATUS = {
@@ -25,6 +34,7 @@ _KINDS = {
 _FIELDS = {
     "heading": "tittel",
     "comments": "kommentarer",
+    "attachments": "vedlegg",
     "options": "svaralternativer",
     "start": "starttid",
     "end": "sluttid",
@@ -91,6 +101,7 @@ def _news_lines(digest: FamilyDigest) -> list[str]:
             rows.append(
                 "  " + " · ".join(filter(None, [stamp, kind, subject, _preview(item.text)]))
             )
+            rows.extend(f"    Vedlegg · {file.name}" for file in item.attachments)
     if not groups and not digest.warnings:
         rows.append("Ingen nye beskjeder eller varsler.")
     return rows
@@ -98,6 +109,13 @@ def _news_lines(digest: FamilyDigest) -> list[str]:
 
 def render_digest(digest: FamilyDigest) -> str:
     return _lines([*_response_lines(digest), "", *_news_lines(digest)])
+
+
+def render_attachment(result: AttachmentResult) -> str:
+    title = result.attachment.name
+    if result.page is not None:
+        title += f" · side {result.page}"
+    return "\n".join(filter(None, [title, result.text, result.link, *result.warnings]))
 
 
 def render_polls(report: PostReport) -> str:
@@ -119,6 +137,7 @@ def render_polls(report: PostReport) -> str:
         rows.append(" · ".join([due, post.group_name, _preview(post.title), status]))
         if poll.options:
             rows.append("  " + " / ".join(_preview(option) for option in poll.options))
+        rows.extend(f"  Vedlegg · {file.name}" for file in post.attachments)
     return _lines([*rows, *report.warnings] or ["Ingen ubesvarte avstemninger."])
 
 

@@ -14,6 +14,7 @@ import typer
 from pydantic import BaseModel, TypeAdapter
 
 from .briefing import (
+    render_attachment,
     render_coach,
     render_deadlines,
     render_digest,
@@ -30,6 +31,7 @@ from .exports import save_private
 from .factory import create_service
 from .logging import configure_logging
 from .models import BusyPeriod, Conflict, MorningReport, Trip
+from .pdf_reader import MAX_PAGE
 from .service import SpondService
 from .setup import config_path, diagnose, setup
 from .windows import Window
@@ -357,6 +359,16 @@ def polls(group: OptionalGroup = None, text: TextOption = False) -> None:
 def comments(post_id: str) -> None:
     """Read one recent group post, its comments and replies."""
     _run(lambda service: service.post_comments(post_id))
+
+
+@app.command("attachment")
+def attachment(
+    attachment_id: str,
+    page: Annotated[int | None, typer.Option("--page", min=1, max=MAX_PAGE)] = None,
+    text: TextOption = False,
+) -> None:
+    """Read a PDF or get a file link using attachments[].id from a JSON listing."""
+    _view(lambda service: service.attachment(attachment_id, page=page), render_attachment, text)
 
 
 @app.command("updates")

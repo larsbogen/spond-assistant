@@ -19,6 +19,22 @@ class OutputModel(BaseModel):
     model_config = ConfigDict(frozen=True)
 
 
+class Attachment(OutputModel):
+    id: str
+    name: str
+    kind: Literal["pdf", "image", "video", "file"]
+    url: str = Field(default="", exclude=True, repr=False)
+
+
+class AttachmentResult(OutputModel):
+    attachment: Attachment
+    text: str | None = None
+    page: int | None = None
+    truncated: bool = False
+    link: str | None = None
+    warnings: list[str] = Field(default_factory=list[str])
+
+
 class GroupSummary(OutputModel):
     id: str
     name: str
@@ -70,6 +86,8 @@ class PostSummary(OutputModel):
     body: str
     comment_count: int = 0
     comment_digest: str = Field(default="", exclude=True)
+    comment_attachment_ids: list[str] = Field(default_factory=list[str], exclude=True)
+    attachments: list[Attachment] = Field(default_factory=list[Attachment])
     kind: Literal["plain", "poll"] = "plain"
     poll: PollSummary | None = None
 
@@ -87,6 +105,7 @@ class FeedItem(OutputModel):
     parent_id: str | None = None
     chat_id: str | None = None
     unread: bool | None = None
+    attachments: list[Attachment] = Field(default_factory=list[Attachment])
 
 
 class FeedResult(OutputModel):

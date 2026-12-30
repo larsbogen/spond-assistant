@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from .api import SafeSpondAPI
+from .attachments import extract_attachments
 from .cache import TTLCache
 from .config import FamilyConfig
 from .errors import (
@@ -268,6 +269,9 @@ class Communications:
                     group_id=chat.group_id,
                     group_name=chat.group_name,
                     text=text_value(row.get("text")) or "(Melding uten tekst)",
+                    attachments=extract_attachments(
+                        row, "chat", chat.group_id, identifier, chat_id=chat.id
+                    ),
                     timestamp=timestamp,
                 )
             )

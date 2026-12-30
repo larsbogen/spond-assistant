@@ -16,6 +16,20 @@ Morgenoversikten viser også innlegg, kommentarer og gruppebeskjeder fra siste d
 
 Bare gruppechatter som kan knyttes til en konfigurert gruppe, tas med. Direktemeldinger utelates. Vis oversikten på en privat skjerm, også i Raycast. Spond kan begrense antall treff. Oversikten varsler ved manglende kilder og avkortede lister. Se [kommandoer og grenser](../README.md#family-digest-polls-and-group-conversations).
 
+## Les vedlegg
+
+I morgenoversikten og sammendraget står filnavnet under innlegget, kommentaren eller gruppebeskjeden. Kjør `digest` uten `--text` og kopier `id` fra riktig fil i `attachments`. Du kan også finne ID-en med `posts`, `polls`, `comments` eller `messages`.
+
+```bash
+uv run spond digest --hours 48
+uv run spond attachment VEDLEGGS_ID --text
+uv run spond attachment VEDLEGGS_ID --page 2 --text
+```
+
+Bytt ut `VEDLEGGS_ID` med ID-en du kopierte. I MCP bruker du `get_attachment` med `input.id` og eventuelt `input.page`. Assistenten sjekker på nytt at vedlegget er tilgjengelig i en av gruppene dine. Eldre filer kan falle ut av [de siste innleggene og meldingene](../README.md#reading-attachments).
+
+PDF-er leses lokalt når du ber om dem. På Mac viser `uv run spond doctor` om `pdf_reader_available` er sann. Hvis leseren mangler, kan du installere den med `brew install poppler`. Grensene er 20 MiB per PDF og 15 000 tegn per svar. Velg én side med `--page` hvis teksten blir avkortet. Skannede dokumenter uten tekstlag krever OCR. For bilder, video og andre filer kan du få en Spond-lenke. Hold både lenken og innholdet privat.
+
 ## Avreise og samkjøring
 
 Legg egne anslag i minutter i den private familiefilen. Bruk stedsnavnene fra `uv run spond family --text`. Store og små bokstaver behandles likt.

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Literal, cast
 
 from .api import SafeSpondAPI
+from .attachments import extract_attachments
 from .cache import TTLCache
 from .config import FamilyConfig
 from .errors import IncompleteResultsError, SpondAssistantError, UpstreamError
@@ -99,6 +100,7 @@ def _thread(row: Row, kind: Kind, group: str, members: dict[str, str], now: date
                 post_id=pid,
                 parent_id=parent,
                 text=text,
+                attachments=extract_attachments(child, "comment", gid, cid, post_id=pid),
             )
         )
         stack.extend((c, cid) for c in reversed(read_rows(child.get("children") or [])))
@@ -121,6 +123,8 @@ def _thread(row: Row, kind: Kind, group: str, members: dict[str, str], now: date
         timestamp=timestamp,
         title=title,
         body=body,
+        attachments=extract_attachments(row, "post", gid, pid),
+        comment_attachment_ids=sorted(a.id for c in comments for a in c.attachments),
         kind="poll" if poll else "plain",
         poll=poll,
         comment_count=len(comments),
